@@ -19,30 +19,32 @@ var __rest = (this && this.__rest) || function (s, e) {
         }
     return t;
 };
-var __importDefault = (this && this.__importDefault) || function (mod) {
-    return (mod && mod.__esModule) ? mod : { "default": mod };
-};
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.relayMessage = exports.sendMessage = void 0;
+exports.relayMessage = exports.sendStatusMentions = exports.sendMessage = void 0;
 const Defaults_1 = require("../Defaults");
 const Socket_1 = require("../Socket");
-const Utils_1 = require("../Utils");
-const create_delay_1 = require("../Utils/create-delay");
-const is_exist_1 = require("../Utils/is-exist");
-const mime_1 = __importDefault(require("mime"));
+const phone_to_jid_1 = require("../Utils/phone-to-jid");
 const Error_1 = require("../Error");
 // 1.8.14: ungenutztes require("qrcode") entfernt — nicht deklariert, brach jede frische Installation ab
+// 1.9.0: ungenutzte requires (mime, create-delay, is-exist) entfernt.
 
-const sessionCache = new Map();
-
+// 1.9.0: kein eigener Socket-Cache mehr. Der Cache hielt nach einer Wiederverbindung (oder Stopp +
+// Neustart) den alten, geschlossenen Socket fest -> sendMessage scheiterte bis zum Prozess-Neustart.
+// Die Sitzungs-Map ist selbst schon die Nachschlagetabelle.
 function getCachedSession(sessionId) {
-  let session = sessionCache.get(sessionId);
-  if (!session) {
-    session = Socket_1.getSession(sessionId);
-    if (!session) throw new Error_1.WhatsappError(Defaults_1.Messages.sessionNotFound(sessionId));
-    sessionCache.set(sessionId, session);
-  }
+  const session = Socket_1.getSession(sessionId);
+  if (!session) throw new Error_1.WhatsappError(Defaults_1.Messages.sessionNotFound(sessionId));
   return session;
+}
+
+// "+49 151 123-45", "0049 (151) 12345" -> "4915112345": Trennzeichen raus, fuehrendes + bzw. 00 weg.
+function normalizePhoneNumber(value) {
+  return String(value).trim().replace(/[\s\-().\/]/g, "").replace(/^(\+|00)/, "");
+}
+
+function toDestinationJid(jid) {
+  const raw = String(jid == null ? "" : jid);
+  return raw.includes("@") ? raw : (0, phone_to_jid_1.phoneToJid)({ to: normalizePhoneNumber(raw) });
 }
 
 /**
@@ -58,7 +60,7 @@ async function sendMessage(sessionId, jid, content, options) {
   const session = getCachedSession(sessionId);
 
   // Convert phone number to JID if needed
-  const destJid = jid.includes("@") ? jid : phoneToJid({ to: jid });
+  const destJid = toDestinationJid(jid);
 
   try {
     return await session.sendMessage(destJid, content, options || {});
@@ -108,9 +110,8 @@ exports.sendStatusMentions = sendStatusMentions;
  */
 async function relayMessage(sessionId, jid, content, options = {}) {
   const session = getCachedSession(sessionId);
-  if (!session) throw new WhatsappError(`Session ${sessionId} nicht gefunden`);
 
-  const destJid = jid.includes("@") ? jid : phoneToJid({ to: jid });
+  const destJid = toDestinationJid(jid);
   try {
     // Baileys-intern sendet hier direkt das XML-Stanza
     return await session.relayMessage(destJid, content, options);

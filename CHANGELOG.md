@@ -1,5 +1,81 @@
 # Changelog
 
+## v1.9.0
+
+- Abhängigkeit `@neelegirly/baileys` auf `2.3.0` angehoben (veröffentlicht).
+
+MINOR: Abhängigkeiten geändert, Schnittstelle nur erweitert. Alle Exporte aus 1.8.15 bleiben (per Test abgesichert).
+
+### 📦 Schlanke Laufzeit
+
+- `jest` war eine **Laufzeit**-Abhängigkeit → entfernt (Tests laufen jetzt mit `node --test`, ohne Zusatzpaket).
+- Entfernt, weil nirgends geladen: `@hapi/boom`, `@adiwajshing/keyed-db`, `mime` (und `@types/mime`).
+  Baileys bringt `@hapi/boom`/`keyed-db` weiterhin selbst mit.
+- `pino` `^8.11.0` → `^7.11.0` (gleiche Linie wie Baileys) → nur noch **eine** pino- und eine `@hapi/boom`-Kopie im Baum.
+- `@neelegirly/baileys` `2.2.31` → `2.2.33`, weiterhin **exakt** gepinnt (wie Baileys es mit libsignal hält): wa-api
+  stützt sich auf Baileys-Interna (Ereignis-Puffer, synchrones `close` in `end()`, Optionen der Versionsabfrage), die
+  `test/baileys-contract.test.js` gegen das echte Baileys prüft – vor jedem Anheben muss dieser Test grün sein.
+  Die wirkungslosen `overrides` sind raus (in einem Abhängigkeitspaket greifen sie nicht).
+- Gemessen (frisches `npm ci --omit=dev --ignore-scripts`, Node 22.22.3, npm 10.9.8): **399 → 131 Pakete,
+  121 MB → 85 MB** `node_modules`. In einem leeren Verbraucherprojekt (`npm install <tarball>`): 400 → 132 Pakete,
+  121 MB → 86 MB. `require`-Zeit: Median 496 → 439 ms (Verbraucher 481 → 454 ms) – die Streubereiche überlappen,
+  das ist kein belastbarer Gewinn.
+
+### 🧵 Sitzungen robuster (mehrere Sitzungen in einem Prozess)
+
+- **Ein Fehler in der Ereignis-Verarbeitung einer Sitzung konnte den ganzen Prozess beenden.** Baileys ruft den
+  Handler ohne `catch` auf; jede Ausnahme (z. B. eine eingefrorene Nachricht) wurde zur unbehandelten
+  Promise-Ablehnung. Jetzt abgefangen, protokolliert und als `lastError` der Sitzung vermerkt.
+- **`sendMessage`/`relayMessage`/`sendStatusMentions` nach einer Wiederverbindung**: ein interner Cache hielt den
+  alten, geschlossenen Socket fest → „Connection Closed“ bis zum Prozess-Neustart. Cache entfernt.
+- `sendMessage` mit Telefonnummer statt JID warf `phoneToJid is not defined` – repariert.
+- Doppelter (auch gleichzeitiger) Start derselben Sitzung wird abgelehnt statt zwei Sockets mit doppelten
+  Listenern zu erzeugen.
+- Stopp/Pause/Löschen **während des Starts** oder **während des Wartens auf eine Wiederverbindung** bricht sauber ab:
+  kein Socket, kein Timer bleibt übrig, der Status wird nicht nachträglich auf `error` gesetzt.
+- Ein verspätetes `close` eines alten Sockets überschreibt nicht mehr den Zustand einer inzwischen neu
+  gestarteten Sitzung und belebt keinen gelöschten Registry-Eintrag wieder.
+- Ereignis-Handler alter Sockets werden abgemeldet; der Pairing-Code-Timer wird bei Stopp abgeräumt.
+- `messages.update` ohne `update`-Feld wirft nicht mehr.
+- **Kein Nachrichtenverlust bei Verbindungsabbruch oder Stopp.** Baileys quittiert eingehende Nachrichten, bevor
+  `messages.upsert` aus seinem Ereignis-Puffer kommt. Lief beim Abbruch noch eine gepufferte Aufgabe (z. B. Gruppen-
+  Metadaten, ein Receipt), wurde der Handler des alten Sockets zu früh abgemeldet und die Nachricht kam nie bei
+  `onMessageReceived` an. Jetzt wird der alte Socket nur als ersetzt markiert: `messages.upsert`/`messages.update`
+  werden weiter (mit `sessionId`) zugestellt, bis sein Puffer nach einem Flush leer ist oder eine Schonfrist
+  (`defaultQueryTimeoutMs` + 10 s) abläuft; `connection.update` und `creds.update` eines ersetzten Sockets werden
+  ignoriert (keine veralteten Zugangsdaten, kein falscher Status).
+- Scheitert ein manueller Start, während eine Wiederverbindung im Backoff wartet (z. B. Pairing ohne Nummer,
+  Auth-Fehler, Platte voll), läuft die Wiederverbindung weiter (vorher: kein Socket, kein Neuversuch, Status hing
+  auf `connecting`). Scheitert der Neuversuch selbst, endet er wie bisher mit `error`.
+- `loadSessionsFromStorage()` liest vor jedem einzelnen Start den aktuellen Stand: während der Schleife gestoppte,
+  pausierte oder gelöschte Sitzungen werden nicht mehr gestartet.
+- `sendMessage`/`relayMessage` akzeptieren Nummern wie `+49 151 …`, `0049-151-…` oder `(0151)`-Schreibweisen mit
+  Vorwahl: Leerzeichen, Bindestriche, Klammern, Punkte, Schrägstriche sowie führendes `+`/`00` werden entfernt.
+
+### 🌐 Anbieter-Grenzen
+
+- Wiederverbindung: wie bisher 1,4 s × Versuch (höchstens 8 s), neu mit bis zu **+25 % Zufallsstreuung**, damit
+  viele Sitzungen nach einem Netzaussetzer nicht gleichzeitig anklopfen.
+- WhatsApp-Web-Version wird **einmal je Prozess** geholt (10 s Zeitgrenze, 10 min Zwischenspeicher, nach
+  Statuscode 405 neu) statt bei jedem Start/Reconnect jeder Sitzung ohne Zeitgrenze. Ist GitHub nicht erreichbar,
+  wird auch der eingebaute Rückfallwert 90 s gemerkt – sonst wartete jeder Start erneut bis zur Zeitgrenze.
+- Neu: `loadSessionsFromStorage({ startDelayMs })` – optionaler Abstand zwischen Sitzungsstarts (Standard 0 = wie bisher).
+
+### 🧪 Tests
+
+- `npm test` = `node --check` + 55 Tests (`node --test`) ohne WhatsApp-Verbindung: Lebenszyklus, Wiederherstellen aus
+  gespeicherten Daten, Wiederverbindung mit Backoff, Isolation zwischen Sitzungen, keine hängenden Timer/Listener nach
+  Stopp, gepufferte Nachrichten beim Abbruch (mit dem echten Baileys-Ereignis-Puffer), später close-Wettlauf mit
+  langsamem Speichern, Versions-Zwischenspeicher, vollständige Exporte + Typdeklarationen.
+- Vertragstest gegen das echte `@neelegirly/baileys`: `makeEventBuffer().process()` liefert eine Abmeldefunktion,
+  Puffer/Flush/`isBuffering()`, `end()` meldet `close` synchron (Socket gegen `ws://127.0.0.1:9`, kein WhatsApp-Kontakt),
+  `fetchLatestBaileysVersion` reicht Optionen an axios weiter (Adapter, kein Netz).
+
+### 🧾 Typen
+
+- `sendStatusMentions` war zur Laufzeit exportiert, aber nicht deklariert – nachgetragen.
+- `loadSessionsFromStorage(options?: LoadSessionsOptions)`.
+
 ## v1.8.15
 
 ### 🔁 Fix: Retry-Anfragen ohne Hooks scheiterten immer

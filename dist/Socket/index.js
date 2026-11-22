@@ -24,12 +24,28 @@ const SESSION_STATUS = Object.freeze({
 const SESSION_REGISTRY_FILE = ".neelegirly-session-registry.json";
 const DEFAULT_RETRY_LIMIT = 10;
 const RETRY_BASE_DELAY_MS = 1400;
+const RETRY_MAX_DELAY_MS = 8000;
+// 1.9.0: bis zu +25 % Streuung je Wiederverbindung, damit viele Sitzungen in einem Prozess nach
+// einem Netzaussetzer nicht alle im selben Augenblick bei WhatsApp anklopfen.
+const RETRY_JITTER_RATIO = 0.25;
+// 1.9.0: WA-Web-Version einmal je Prozess holen (mit Zeitgrenze) statt bei jedem Start/Reconnect jeder Sitzung.
+const WA_VERSION_CACHE_MS = 10 * 60 * 1000;
+// Rueckfallwert (GitHub nicht erreichbar) nur kurz merken, sonst wartet jeder Start/Neuversuch wieder bis zur Zeitgrenze.
+const WA_VERSION_FALLBACK_CACHE_MS = 90 * 1000;
+const WA_VERSION_FETCH_TIMEOUT_MS = 10000;
+const WA_VERSION_OUTDATED_CODE = 405;
+const START_ABORTED_CODE = "SESSION_START_ABORTED";
+// Ein ersetzter Socket darf noch gepufferte Nachrichten abliefern. Laufende Baileys-Abfragen warten nach end()
+// bis defaultQueryTimeoutMs (end() entfernt die close-Listener des WebSockets), daher etwas laenger warten.
+const RETIRED_SOCKET_GRACE_MS = ((baileys.DEFAULT_CONNECTION_CONFIG && Number(baileys.DEFAULT_CONNECTION_CONFIG.defaultQueryTimeoutMs)) || 60000) + 10000;
 const UPDATE_PANEL_MIN_WIDTH = 72;
 const sessions = new Map();
 const callback = new Map();
 const retryCount = new Map();
 const runtimeControls = new Map();
 const sessionRegistry = new Map();
+let waVersionCache = null;
+let waVersionPromise = null;
 let registryLoaded = false;
 let updateStatusCache = null;
 let updateStatusPromise = null;
@@ -646,10 +662,131 @@ const clearRetryTimer = (control) => {
         control.retryTimer = null;
     }
 };
+const clearPairingTimer = (control) => {
+    if (control && control.pairingTimer) {
+        clearTimeout(control.pairingTimer);
+        control.pairingTimer = null;
+    }
+};
+const isSocketBuffering = (sock) => {
+    try {
+        return Boolean(sock && sock.ev && typeof sock.ev.isBuffering === "function" && sock.ev.isBuffering());
+    }
+    catch (_error) {
+        return false;
+    }
+};
+const finishSubscription = (subscription) => {
+    if (!subscription || subscription.finished) {
+        return;
+    }
+    subscription.finished = true;
+    subscription.retired = true;
+    if (subscription.graceTimer) {
+        clearTimeout(subscription.graceTimer);
+        subscription.graceTimer = null;
+    }
+    const unsubscribe = subscription.unsubscribe;
+    subscription.unsubscribe = null;
+    if (typeof unsubscribe === "function") {
+        try {
+            unsubscribe();
+        }
+        catch (_error) { }
+    }
+};
+// 1.9.0: Baileys quittiert eingehende Nachrichten, BEVOR messages.upsert aus dem Ereignis-Puffer kommt. Wird der
+// Handler eines abgebrochenen Sockets sofort abgemeldet, gehen noch gepufferte Nachrichten verloren. Darum:
+// Socket als ersetzt markieren (connection.update/creds.update werden ab jetzt ignoriert), Nachrichten aber weiter
+// zustellen, bis der Puffer leer ist oder die Schonfrist ablaeuft – erst dann abmelden.
+const retireSubscription = (subscription) => {
+    if (!subscription || subscription.finished) {
+        return;
+    }
+    subscription.retired = true;
+    if (!isSocketBuffering(subscription.sock)) {
+        finishSubscription(subscription);
+        return;
+    }
+    if (!subscription.graceTimer) {
+        subscription.graceTimer = setTimeout(() => finishSubscription(subscription), RETIRED_SOCKET_GRACE_MS);
+        if (typeof subscription.graceTimer.unref === "function") {
+            subscription.graceTimer.unref();
+        }
+    }
+};
+const unsubscribeSocketEvents = (control) => {
+    if (control && control.subscription) {
+        retireSubscription(control.subscription);
+    }
+};
+// Ist `control` noch die aktuelle Laufzeit dieser Sitzung? Spaete Ereignisse eines alten Sockets
+// (z. B. das "close" nach stopSession + sofortigem Neustart) duerfen die neue Laufzeit nicht anfassen.
+const isActiveControl = (sessionId, control) => Boolean(control) && !control.detached && runtimeControls.get(sessionId) === control;
+// 1.9.0: raeumt nur die eigene Laufzeit ab (Timer, Listener, Map-Eintraege), nie die einer neueren.
 const detachRuntimeState = (sessionId, control) => {
+    if (!control) {
+        runtimeControls.delete(sessionId);
+        sessions.delete(sessionId);
+        return;
+    }
     clearRetryTimer(control);
-    runtimeControls.delete(sessionId);
-    sessions.delete(sessionId);
+    clearPairingTimer(control);
+    unsubscribeSocketEvents(control);
+    control.detached = true;
+    control.starting = false;
+    if (runtimeControls.get(sessionId) === control) {
+        runtimeControls.delete(sessionId);
+    }
+    if (control.sock && sessions.get(sessionId) === control.sock) {
+        sessions.delete(sessionId);
+    }
+};
+// Socket ist zu, die Laufzeit wartet aber auf die naechste Wiederverbindung: die Steuerung bleibt
+// registriert, damit stop/pause/delete/start den Backoff-Timer finden und abbrechen koennen.
+const releaseSocketForRetry = (sessionId, control) => {
+    clearPairingTimer(control);
+    unsubscribeSocketEvents(control);
+    if (control.sock && sessions.get(sessionId) === control.sock) {
+        sessions.delete(sessionId);
+    }
+    control.sock = null;
+};
+const computeRetryDelay = (attempts, random = Math.random) => {
+    const base = Math.min(RETRY_MAX_DELAY_MS, RETRY_BASE_DELAY_MS * Math.max(1, attempts));
+    const roll = Number(random());
+    const jitter = Number.isFinite(roll) && roll > 0 ? Math.min(roll, 1) * RETRY_JITTER_RATIO : 0;
+    return Math.round(base * (1 + jitter));
+};
+const createStartAbortedError = (sessionId) => {
+    const error = new Error_1.WhatsappError(`Session ${sessionId} was stopped while starting`);
+    error.code = START_ABORTED_CODE;
+    return error;
+};
+const isStartAbortedError = (error) => Boolean(error) && error.code === START_ABORTED_CODE;
+const resolveWaVersion = async () => {
+    if (waVersionCache && now() - waVersionCache.at < waVersionCache.ttl) {
+        return waVersionCache.value;
+    }
+    if (!waVersionPromise) {
+        waVersionPromise = Promise.resolve()
+            .then(() => baileys.fetchLatestBaileysVersion({ timeout: WA_VERSION_FETCH_TIMEOUT_MS }))
+            .then((result) => {
+            // Online-Ergebnis 10 min merken, den eingebauten Rueckfallwert nur 90 s (dann neuer Versuch).
+            if (result && Array.isArray(result.version)) {
+                waVersionCache = {
+                    value: result,
+                    at: now(),
+                    ttl: result.isLatest === false ? WA_VERSION_FALLBACK_CACHE_MS : WA_VERSION_CACHE_MS
+                };
+            }
+            return result;
+        })
+            .finally(() => {
+            waVersionPromise = null;
+        });
+    }
+    return waVersionPromise;
 };
 const updateLifecycleRecord = (sessionId, patch = {}, options = {}) => {
     const record = upsertSessionRecord(sessionId, Object.assign({ updatedAt: now() }, patch), options);
@@ -668,27 +805,46 @@ const decorateIncomingMessage = (message, sessionId) => {
 const scheduleRetry = (sessionId, control) => {
     clearRetryTimer(control);
     const attempts = retryCount.get(sessionId) || 0;
-    const delayMs = Math.min(8000, RETRY_BASE_DELAY_MS * Math.max(1, attempts));
+    const delayMs = computeRetryDelay(attempts);
     control.retryTimer = setTimeout(() => {
         control.retryTimer = null;
+        if (!isActiveControl(sessionId, control) || control.desiredState !== SESSION_STATUS.RUNNING) {
+            return;
+        }
         const latest = getStoredSessionRecord(sessionId);
         if (!(latest === null || latest === void 0 ? void 0 : latest.desiredState) || latest.desiredState !== SESSION_STATUS.RUNNING) {
+            detachRuntimeState(sessionId, control);
             return;
         }
         openSessionRuntime(sessionId, control.startOptions, control.method, { isRetry: true }).catch((error) => {
-            updateLifecycleRecord(sessionId, {
-                status: SESSION_STATUS.ERROR,
-                desiredState: SESSION_STATUS.RUNNING,
-                lastError: formatShortError(error)
-            });
+            if (isStartAbortedError(error) || sessions.has(sessionId)) {
+                return;
+            }
+            try {
+                updateLifecycleRecord(sessionId, {
+                    status: SESSION_STATUS.ERROR,
+                    desiredState: SESSION_STATUS.RUNNING,
+                    lastError: formatShortError(error)
+                });
+            }
+            catch (_error) { }
         });
     }, delayMs);
+    return delayMs;
 };
 const finalizeManualClose = (sessionId, control, targetStatus, code) => {
     const timestamp = now();
     detachRuntimeState(sessionId, control);
+    if (runtimeControls.has(sessionId)) {
+        // Inzwischen laeuft schon eine neue Laufzeit dieser Sitzung -> deren Zustand nicht ueberschreiben.
+        return;
+    }
     retryCount.delete(sessionId);
     if (targetStatus === SESSION_STATUS.DELETED) {
+        return;
+    }
+    if (registryLoaded && !sessionRegistry.has(normalizeSessionId(sessionId))) {
+        // Zwischen Stopp und spaetem "close" geloescht -> Registry-Eintrag nicht wiederbeleben.
         return;
     }
     const patch = {
@@ -709,109 +865,126 @@ const finalizeManualClose = (sessionId, control, targetStatus, code) => {
 };
 const attachSocketEventProcessor = (sessionId, sock, control) => {
     const managedSaveCreds = control.managedSaveCreds;
-    sock.ev.process(async (events) => {
+    const handleConnectionUpdate = async (update) => {
         var _a, _b;
-        if (events["connection.update"]) {
-            const update = events["connection.update"];
-            const connection = update.connection;
-            const disconnectCode = (_b = (_a = update.lastDisconnect) === null || _a === void 0 ? void 0 : _a.error) === null || _b === void 0 ? void 0 : _b.output;
-            const statusCode = toNullableNumber(disconnectCode === null || disconnectCode === void 0 ? void 0 : disconnectCode.statusCode);
-            if (update.qr) {
-                updateLifecycleRecord(sessionId, {
-                    status: SESSION_STATUS.STARTING,
-                    desiredState: SESSION_STATUS.RUNNING,
-                    printQR: control.startOptions.printQR
-                });
-                await invokeCallback(Defaults_1.CALLBACK_KEY.ON_QR, { sessionId, qr: update.qr });
+        const connection = update.connection;
+        const disconnectCode = (_b = (_a = update.lastDisconnect) === null || _a === void 0 ? void 0 : _a.error) === null || _b === void 0 ? void 0 : _b.output;
+        const statusCode = toNullableNumber(disconnectCode === null || disconnectCode === void 0 ? void 0 : disconnectCode.statusCode);
+        if (update.qr && isActiveControl(sessionId, control)) {
+            updateLifecycleRecord(sessionId, {
+                status: SESSION_STATUS.STARTING,
+                desiredState: SESSION_STATUS.RUNNING,
+                printQR: control.startOptions.printQR
+            });
+            await invokeCallback(Defaults_1.CALLBACK_KEY.ON_QR, { sessionId, qr: update.qr });
+        }
+        if (connection === "connecting" && isActiveControl(sessionId, control)) {
+            updateLifecycleRecord(sessionId, {
+                status: SESSION_STATUS.CONNECTING,
+                desiredState: SESSION_STATUS.RUNNING,
+                runtimeOnline: false
+            });
+            await invokeCallback(Defaults_1.CALLBACK_KEY.ON_CONNECTING, sessionId);
+        }
+        if (connection === "open" && isActiveControl(sessionId, control)) {
+            await managedSaveCreds.flush("connection-open");
+            retryCount.delete(sessionId);
+            updateLifecycleRecord(sessionId, {
+                status: SESSION_STATUS.RUNNING,
+                desiredState: SESSION_STATUS.RUNNING,
+                runtimeOnline: true,
+                retryCount: 0,
+                lastConnectedAt: now(),
+                lastError: null,
+                lastDisconnectCode: null
+            });
+            await invokeCallback(Defaults_1.CALLBACK_KEY.ON_CONNECTED, sessionId);
+        }
+        if (connection === "close") {
+            await managedSaveCreds.flush("connection-close");
+            const manualTarget = normalizeStatus(control.desiredState, SESSION_STATUS.RUNNING);
+            if (manualTarget !== SESSION_STATUS.RUNNING) {
+                finalizeManualClose(sessionId, control, manualTarget, statusCode);
+                if (manualTarget !== SESSION_STATUS.DELETED) {
+                    await invokeCallback(Defaults_1.CALLBACK_KEY.ON_DISCONNECTED, sessionId);
+                }
+                return;
             }
-            if (connection === "connecting") {
+            if (!isActiveControl(sessionId, control) || control.sock !== sock) {
+                // Close eines Sockets, der schon ersetzt wurde -> nichts mehr zu tun.
+                return;
+            }
+            if (statusCode === WA_VERSION_OUTDATED_CODE) {
+                waVersionCache = null;
+            }
+            const attempts = retryCount.get(sessionId) || 0;
+            const canRetry = statusCode !== baileys.DisconnectReason.loggedOut && attempts < normalizePositiveNumber(control.startOptions.retryLimit, DEFAULT_RETRY_LIMIT);
+            const lastError = formatShortError((update.lastDisconnect === null || update.lastDisconnect === void 0 ? void 0 : update.lastDisconnect.error) || `disconnect-${statusCode || "unknown"}`);
+            if (canRetry) {
+                releaseSocketForRetry(sessionId, control);
+                retryCount.set(sessionId, attempts + 1);
                 updateLifecycleRecord(sessionId, {
                     status: SESSION_STATUS.CONNECTING,
                     desiredState: SESSION_STATUS.RUNNING,
-                    runtimeOnline: false
+                    runtimeOnline: false,
+                    retryCount: attempts + 1,
+                    lastDisconnectedAt: now(),
+                    lastDisconnectCode: statusCode,
+                    lastError
                 });
-                await invokeCallback(Defaults_1.CALLBACK_KEY.ON_CONNECTING, sessionId);
+                scheduleRetry(sessionId, control);
+                return;
             }
-            if (connection === "open") {
-                await managedSaveCreds.flush("connection-open");
-                retryCount.delete(sessionId);
+            detachRuntimeState(sessionId, control);
+            retryCount.delete(sessionId);
+            if (statusCode === baileys.DisconnectReason.loggedOut) {
+                removeCredentialArtifacts(sessionId);
                 updateLifecycleRecord(sessionId, {
-                    status: SESSION_STATUS.RUNNING,
-                    desiredState: SESSION_STATUS.RUNNING,
-                    runtimeOnline: true,
-                    retryCount: 0,
-                    lastConnectedAt: now(),
-                    lastError: null,
-                    lastDisconnectCode: null
+                    status: SESSION_STATUS.DELETED,
+                    desiredState: SESSION_STATUS.DELETED,
+                    runtimeOnline: false,
+                    lastDeletedAt: now(),
+                    lastDisconnectedAt: now(),
+                    lastDisconnectCode: statusCode,
+                    lastError
                 });
-                await invokeCallback(Defaults_1.CALLBACK_KEY.ON_CONNECTED, sessionId);
+                removeSessionRecord(sessionId);
             }
-            if (connection === "close") {
-                await managedSaveCreds.flush("connection-close");
-                const manualTarget = normalizeStatus(control.desiredState, SESSION_STATUS.RUNNING);
-                if (manualTarget !== SESSION_STATUS.RUNNING) {
-                    finalizeManualClose(sessionId, control, manualTarget, statusCode);
-                    if (manualTarget !== SESSION_STATUS.DELETED) {
-                        await invokeCallback(Defaults_1.CALLBACK_KEY.ON_DISCONNECTED, sessionId);
-                    }
-                    return;
-                }
-                detachRuntimeState(sessionId, control);
-                const attempts = retryCount.get(sessionId) || 0;
-                const canRetry = statusCode !== baileys.DisconnectReason.loggedOut && attempts < normalizePositiveNumber(control.startOptions.retryLimit, DEFAULT_RETRY_LIMIT);
-                const lastError = formatShortError((update.lastDisconnect === null || update.lastDisconnect === void 0 ? void 0 : update.lastDisconnect.error) || `disconnect-${statusCode || "unknown"}`);
-                if (canRetry) {
-                    retryCount.set(sessionId, attempts + 1);
-                    updateLifecycleRecord(sessionId, {
-                        status: SESSION_STATUS.CONNECTING,
-                        desiredState: SESSION_STATUS.RUNNING,
-                        runtimeOnline: false,
-                        retryCount: attempts + 1,
-                        lastDisconnectedAt: now(),
-                        lastDisconnectCode: statusCode,
-                        lastError
-                    });
-                    scheduleRetry(sessionId, control);
-                    return;
-                }
-                retryCount.delete(sessionId);
-                if (statusCode === baileys.DisconnectReason.loggedOut) {
-                    removeCredentialArtifacts(sessionId);
-                    updateLifecycleRecord(sessionId, {
-                        status: SESSION_STATUS.DELETED,
-                        desiredState: SESSION_STATUS.DELETED,
-                        runtimeOnline: false,
-                        lastDeletedAt: now(),
-                        lastDisconnectedAt: now(),
-                        lastDisconnectCode: statusCode,
-                        lastError
-                    });
-                    removeSessionRecord(sessionId);
-                }
-                else {
-                    updateLifecycleRecord(sessionId, {
-                        status: SESSION_STATUS.ERROR,
-                        desiredState: SESSION_STATUS.RUNNING,
-                        runtimeOnline: false,
-                        retryCount: 0,
-                        lastDisconnectedAt: now(),
-                        lastDisconnectCode: statusCode,
-                        lastError
-                    });
-                }
-                await invokeCallback(Defaults_1.CALLBACK_KEY.ON_DISCONNECTED, sessionId);
+            else {
+                updateLifecycleRecord(sessionId, {
+                    status: SESSION_STATUS.ERROR,
+                    desiredState: SESSION_STATUS.RUNNING,
+                    runtimeOnline: false,
+                    retryCount: 0,
+                    lastDisconnectedAt: now(),
+                    lastDisconnectCode: statusCode,
+                    lastError
+                });
+            }
+            await invokeCallback(Defaults_1.CALLBACK_KEY.ON_DISCONNECTED, sessionId);
+        }
+    };
+    const handleEvents = async (events, retired) => {
+        if (!retired) {
+            if (events["connection.update"]) {
+                await handleConnectionUpdate(events["connection.update"]);
+            }
+            if (events["creds.update"]) {
+                await managedSaveCreds();
             }
         }
-        if (events["creds.update"]) {
-            await managedSaveCreds();
-        }
+        // Nachrichten auch von einem ersetzten Socket noch zustellen (gepufferte, bereits quittierte Nachrichten).
+        await handleMessageEvents(events);
+    };
+    const handleMessageEvents = async (events) => {
+        var _a;
         if (events["messages.update"]) {
             const updates = Array.isArray(events["messages.update"]) ? events["messages.update"] : [];
             for (const message of updates) {
                 if (!message) {
                     continue;
                 }
-                await invokeCallback(Defaults_1.CALLBACK_KEY.ON_MESSAGE_UPDATED, sessionId, Object.assign({ sessionId, messageStatus: (0, message_status_1.parseMessageStatusCodeToReadable)(message === null || message === void 0 ? void 0 : message.update.status) }, message));
+                await invokeCallback(Defaults_1.CALLBACK_KEY.ON_MESSAGE_UPDATED, sessionId, Object.assign({ sessionId, messageStatus: (0, message_status_1.parseMessageStatusCodeToReadable)((_a = message.update) === null || _a === void 0 ? void 0 : _a.status) }, message));
             }
         }
         if (events["messages.upsert"]) {
@@ -825,127 +998,229 @@ const attachSocketEventProcessor = (sessionId, sock, control) => {
                 await invokeCallback(Defaults_1.CALLBACK_KEY.ON_MESSAGE_RECEIVED, Object.assign({}, message));
             }
         }
+    };
+    const subscription = {
+        sock,
+        unsubscribe: null,
+        retired: false,
+        finished: false,
+        graceTimer: null
+    };
+    // 1.9.0: Baileys ruft den Handler ohne catch auf. Ein Fehler hier wurde zur unbehandelten
+    // Promise-Ablehnung und konnte den ganzen Prozess beenden - samt aller anderen Sitzungen.
+    const processEvents = async (events, retired) => {
+        try {
+            await handleEvents(events || {}, retired);
+        }
+        catch (error) {
+            console.warn(`[wa-api] Ereignis fuer Session ${sessionId} fehlgeschlagen:`, (error === null || error === void 0 ? void 0 : error.message) || error);
+            if (!retired && isActiveControl(sessionId, control)) {
+                try {
+                    updateLifecycleRecord(sessionId, { lastError: formatShortError(error) });
+                }
+                catch (_error) { }
+            }
+        }
+        finally {
+            // Ersetzter Socket: abmelden, sobald sein Puffer nach einem Flush leer ist.
+            if (subscription.retired && !subscription.finished && !isSocketBuffering(sock)) {
+                finishSubscription(subscription);
+            }
+        }
+    };
+    const unsubscribe = sock.ev.process((events) => {
+        // Zustand beim EINTREFFEN zaehlt (synchron, vor jedem await): ersetzte Sockets duerfen weder
+        // Verbindungsstatus noch Zugangsdaten der aktuellen Laufzeit anfassen.
+        const retired = subscription.retired || control.sock !== sock || !isActiveControl(sessionId, control);
+        return processEvents(events, retired);
     });
+    subscription.unsubscribe = typeof unsubscribe === "function" ? unsubscribe : null;
+    control.subscription = subscription;
 };
 const openSessionRuntime = async (sessionId, options = {}, mode = "qr", runtimeOptions = {}) => {
     const id = normalizeSessionId(sessionId);
     if (!id) {
         throw new Error_1.WhatsappError(Defaults_1.Messages.paremetersRequired("sessionId"));
     }
-    await logUpdateSummaryOnce();
     if (sessions.has(id)) {
         throw new Error_1.WhatsappError(Defaults_1.Messages.sessionAlreadyExist(id));
     }
-    const currentRecord = getStoredSessionRecord(id);
-    const startOptions = normalizeStartOptions(currentRecord, options);
-    const logger = createLogger();
-    const credentialDirectory = (0, session_paths_1.resolveCredentialDirectory)(id, { create: true, migrateLegacy: true });
-    // ╭─ Auth-State (1.8.14) ──────────────────────────────────────────╮
-    // │  Standard: baileys' Multi-File-Ablage im Credential-Ordner.     │
-    // │  Eigene Ablage optional ueber den Hook                          │
-    // │    global.__neelegirlyWa.useAuthState(credentialDirectory, ctx) │
-    // │  -> { state, saveCreds }. Bis 1.8.13 stand hier ein fester      │
-    // │  Serverpfad (/root/OniSelf/...), der ausserhalb dieses einen    │
-    // │  Rechners immer still fehlschlug.                               │
-    // ╰────────────────────────────────────────────────────────────────╯
-    let authState;
-    const __authHooks = (typeof global !== "undefined" && global.__neelegirlyWa) || {};
-    if (typeof __authHooks.useAuthState === "function") {
-        try {
-            authState = await __authHooks.useAuthState(credentialDirectory, { sessionId: id });
-        }
-        catch (__authErr) {
-            console.warn("[wa-api] useAuthState-Hook fehlgeschlagen, nutze Dateiablage:", __authErr && __authErr.message);
-            authState = undefined;
-        }
+    const previousControl = runtimeControls.get(id);
+    if (previousControl && previousControl.starting) {
+        // 1.9.0: zweiter Start derselben Sitzung, waehrend der erste noch laeuft -> sonst zwei Sockets
+        // mit doppelten Listenern fuer eine Sitzung.
+        throw new Error_1.WhatsappError(Defaults_1.Messages.sessionAlreadyExist(id));
     }
-    if (!authState || !authState.state || typeof authState.saveCreds !== "function") {
-        authState = await baileys.useMultiFileAuthState(credentialDirectory);
+    if (previousControl) {
+        // Wartende Wiederverbindung: Timer anhalten, aber erst nach ERFOLGREICHEM Start abloesen.
+        // Scheitert dieser Start, wird sie im catch wiederhergestellt (sonst: kein Socket, kein Neuversuch).
+        clearRetryTimer(previousControl);
     }
-    if (mode === "pairing" && !authState.state.creds.registered && !startOptions.phoneNumber) {
-        if (!hasCredentialFiles(credentialDirectory)) {
-            try {
-                fs.rmSync(credentialDirectory, { recursive: true, force: true });
-            }
-            catch (_error) { }
-        }
-        throw new Error_1.WhatsappError(Defaults_1.Messages.paremetersRequired("phoneNumber"));
-    }
-    const managedSaveCreds = (0, credential_save_manager_1.createCredentialSaveManager)(authState.saveCreds, { label: id, logger });
-    const latestVersion = await baileys.fetchLatestBaileysVersion();
-    const shouldPrintQrInTerminal = mode !== "pairing"
-        && Boolean(startOptions.printQR)
-        && !hasCallbackListeners(Defaults_1.CALLBACK_KEY.ON_QR);
-    // ╭─ OniSelf decrypt-retry wiring (Direction A resend + anti-loop) ───────╮
-    // │  Reads an OPTIONAL global registered by OniSelf's message-store.      │
-    // │  getMessage          → persistent plaintext store; lets Baileys       │
-    // │                        re-encrypt + resend on an incoming retry       │
-    // │                        receipt (recipient stuck on "Waiting for this  │
-    // │                        message"). Default `async()=>undefined` left   │
-    // │                        the recipient stuck forever.                   │
-    // │  msgRetryCounterCache → ONE shared cache so maxMsgRetryCount actually  │
-    // │                        bounds incoming-decrypt retries (no spam loop). │
-    // │  cachedGroupMetadata  → group participants for sender-key resends.     │
-    // │  If the global is absent (other consumer), all fall back to Baileys   │
-    // │  defaults — no regression.                                            │
-    // ╰───────────────────────────────────────────────────────────────────────╯
-    const __oniHooks = (typeof global !== "undefined" && global.__neelegirlyWa) || {};
-    const sock = baileys.default({
-        version: latestVersion.version,
-        printQRInTerminal: shouldPrintQrInTerminal,
-        auth: createSocketAuthState(authState.state, logger),
-        logger,
-        markOnlineOnConnect: false,
-        patchMessageBeforeSending: baileys.patchMessageForMdIfRequired,
-        browser: startOptions.browser || baileys.Browsers.ubuntu("Chrome"),
-        // 1.8.15: nur gesetzte Hooks weiterreichen. `getMessage: undefined` ueberschrieb per
-        // Spread den Baileys-Standard (async () => undefined) -> jede Retry-Anfrage endete mit
-        // "getMessage is not a function" (Empfaenger: dauerhaft "Warte auf diese Nachricht").
-        ...(typeof __oniHooks.getMessage === "function" ? { getMessage: __oniHooks.getMessage } : {}),
-        ...(__oniHooks.msgRetryCounterCache ? { msgRetryCounterCache: __oniHooks.msgRetryCounterCache } : {}),
-        ...(typeof __oniHooks.cachedGroupMetadata === "function" ? { cachedGroupMetadata: __oniHooks.cachedGroupMetadata } : {}),
-        maxMsgRetryCount: 5,
-        retryRequestDelayMs: 2000,
-        // QR-Lebensdauer + Verbindungs-Timeout optional ueber dieselben Hooks.
-        // Baileys gibt nur dem ERSTEN QR-Code 60 s, jedem weiteren 20 s; sind die
-        // "refs" aufgebraucht, endet die Verbindung mit "QR refs attempts ended".
-        ...(__oniHooks.qrTimeout ? { qrTimeout: __oniHooks.qrTimeout } : {}),
-        ...(__oniHooks.connectTimeoutMs ? { connectTimeoutMs: __oniHooks.connectTimeoutMs } : {})
-    });
     const control = {
         sessionId: id,
         desiredState: SESSION_STATUS.RUNNING,
         method: mode,
-        startOptions,
-        managedSaveCreds,
-        logger,
-        retryTimer: null
+        startOptions: null,
+        managedSaveCreds: null,
+        logger: null,
+        retryTimer: null,
+        pairingTimer: null,
+        subscription: null,
+        sock: null,
+        starting: true,
+        detached: false
     };
     runtimeControls.set(id, control);
-    sessions.set(id, sock);
-    retryCount.set(id, runtimeOptions.isRetry === true ? (retryCount.get(id) || 0) : 0);
-    updateLifecycleRecord(id, {
-        status: SESSION_STATUS.STARTING,
-        desiredState: SESSION_STATUS.RUNNING,
-        autoStart: startOptions.autoStart,
-        printQR: startOptions.printQR,
-        method: mode,
-        browser: startOptions.browser,
-        phoneNumber: startOptions.phoneNumber,
-        retryLimit: startOptions.retryLimit,
-        runtimeOnline: false,
-        retryCount: retryCount.get(id) || 0,
-        lastStartedAt: now(),
-        lastError: null
-    });
-    attachSocketEventProcessor(id, sock, control);
+    const ensureStillStarting = () => {
+        if (control.desiredState !== SESSION_STATUS.RUNNING || !isActiveControl(id, control)) {
+            throw createStartAbortedError(id);
+        }
+    };
+    let sock;
+    let authState;
+    let startOptions;
+    try {
+        await logUpdateSummaryOnce();
+        ensureStillStarting();
+        const currentRecord = getStoredSessionRecord(id);
+        startOptions = normalizeStartOptions(currentRecord, options);
+        const logger = createLogger();
+        const credentialDirectory = (0, session_paths_1.resolveCredentialDirectory)(id, { create: true, migrateLegacy: true });
+        // ╭─ Auth-State (1.8.14) ──────────────────────────────────────────╮
+        // │  Standard: baileys' Multi-File-Ablage im Credential-Ordner.     │
+        // │  Eigene Ablage optional ueber den Hook                          │
+        // │    global.__neelegirlyWa.useAuthState(credentialDirectory, ctx) │
+        // │  -> { state, saveCreds }. Bis 1.8.13 stand hier ein fester      │
+        // │  Serverpfad (/root/OniSelf/...), der ausserhalb dieses einen    │
+        // │  Rechners immer still fehlschlug.                               │
+        // ╰────────────────────────────────────────────────────────────────╯
+        const __authHooks = (typeof global !== "undefined" && global.__neelegirlyWa) || {};
+        if (typeof __authHooks.useAuthState === "function") {
+            try {
+                authState = await __authHooks.useAuthState(credentialDirectory, { sessionId: id });
+            }
+            catch (__authErr) {
+                console.warn("[wa-api] useAuthState-Hook fehlgeschlagen, nutze Dateiablage:", __authErr && __authErr.message);
+                authState = undefined;
+            }
+        }
+        if (!authState || !authState.state || typeof authState.saveCreds !== "function") {
+            authState = await baileys.useMultiFileAuthState(credentialDirectory);
+        }
+        ensureStillStarting();
+        if (mode === "pairing" && !authState.state.creds.registered && !startOptions.phoneNumber) {
+            if (!hasCredentialFiles(credentialDirectory)) {
+                try {
+                    fs.rmSync(credentialDirectory, { recursive: true, force: true });
+                }
+                catch (_error) { }
+            }
+            throw new Error_1.WhatsappError(Defaults_1.Messages.paremetersRequired("phoneNumber"));
+        }
+        const managedSaveCreds = (0, credential_save_manager_1.createCredentialSaveManager)(authState.saveCreds, { label: id, logger });
+        const latestVersion = await resolveWaVersion();
+        ensureStillStarting();
+        const shouldPrintQrInTerminal = mode !== "pairing"
+            && Boolean(startOptions.printQR)
+            && !hasCallbackListeners(Defaults_1.CALLBACK_KEY.ON_QR);
+        // ╭─ OniSelf decrypt-retry wiring (Direction A resend + anti-loop) ───────╮
+        // │  Reads an OPTIONAL global registered by OniSelf's message-store.      │
+        // │  getMessage          → persistent plaintext store; lets Baileys       │
+        // │                        re-encrypt + resend on an incoming retry       │
+        // │                        receipt (recipient stuck on "Waiting for this  │
+        // │                        message"). Default `async()=>undefined` left   │
+        // │                        the recipient stuck forever.                   │
+        // │  msgRetryCounterCache → ONE shared cache so maxMsgRetryCount actually  │
+        // │                        bounds incoming-decrypt retries (no spam loop). │
+        // │  cachedGroupMetadata  → group participants for sender-key resends.     │
+        // │  If the global is absent (other consumer), all fall back to Baileys   │
+        // │  defaults — no regression.                                            │
+        // ╰───────────────────────────────────────────────────────────────────────╯
+        const __oniHooks = (typeof global !== "undefined" && global.__neelegirlyWa) || {};
+        sock = baileys.default({
+            version: latestVersion.version,
+            printQRInTerminal: shouldPrintQrInTerminal,
+            auth: createSocketAuthState(authState.state, logger),
+            logger,
+            markOnlineOnConnect: false,
+            patchMessageBeforeSending: baileys.patchMessageForMdIfRequired,
+            browser: startOptions.browser || baileys.Browsers.ubuntu("Chrome"),
+            // 1.8.15: nur gesetzte Hooks weiterreichen. `getMessage: undefined` ueberschrieb per
+            // Spread den Baileys-Standard (async () => undefined) -> jede Retry-Anfrage endete mit
+            // "getMessage is not a function" (Empfaenger: dauerhaft "Warte auf diese Nachricht").
+            ...(typeof __oniHooks.getMessage === "function" ? { getMessage: __oniHooks.getMessage } : {}),
+            ...(__oniHooks.msgRetryCounterCache ? { msgRetryCounterCache: __oniHooks.msgRetryCounterCache } : {}),
+            ...(typeof __oniHooks.cachedGroupMetadata === "function" ? { cachedGroupMetadata: __oniHooks.cachedGroupMetadata } : {}),
+            maxMsgRetryCount: 5,
+            retryRequestDelayMs: 2000,
+            // QR-Lebensdauer + Verbindungs-Timeout optional ueber dieselben Hooks.
+            // Baileys gibt nur dem ERSTEN QR-Code 60 s, jedem weiteren 20 s; sind die
+            // "refs" aufgebraucht, endet die Verbindung mit "QR refs attempts ended".
+            ...(__oniHooks.qrTimeout ? { qrTimeout: __oniHooks.qrTimeout } : {}),
+            ...(__oniHooks.connectTimeoutMs ? { connectTimeoutMs: __oniHooks.connectTimeoutMs } : {})
+        });
+        control.startOptions = startOptions;
+        control.managedSaveCreds = managedSaveCreds;
+        control.logger = logger;
+        control.sock = sock;
+        control.starting = false;
+        sessions.set(id, sock);
+        retryCount.set(id, runtimeOptions.isRetry === true ? (retryCount.get(id) || 0) : 0);
+        attachSocketEventProcessor(id, sock, control);
+        updateLifecycleRecord(id, {
+            status: SESSION_STATUS.STARTING,
+            desiredState: SESSION_STATUS.RUNNING,
+            autoStart: startOptions.autoStart,
+            printQR: startOptions.printQR,
+            method: mode,
+            browser: startOptions.browser,
+            phoneNumber: startOptions.phoneNumber,
+            retryLimit: startOptions.retryLimit,
+            runtimeOnline: false,
+            retryCount: retryCount.get(id) || 0,
+            lastStartedAt: now(),
+            lastError: null
+        });
+        if (previousControl) {
+            detachRuntimeState(id, previousControl);
+        }
+    }
+    catch (error) {
+        if (sock && control.sock === sock) {
+            try {
+                sock.end(undefined);
+            }
+            catch (_error) { }
+        }
+        detachRuntimeState(id, control);
+        const restorePrevious = previousControl
+            && runtimeOptions.isRetry !== true
+            && !isStartAbortedError(error)
+            && !previousControl.detached
+            && previousControl.desiredState === SESSION_STATUS.RUNNING
+            && !runtimeControls.has(id)
+            && !sessions.has(id);
+        if (restorePrevious) {
+            // Manueller Start ist gescheitert -> die vorher wartende Wiederverbindung laeuft weiter.
+            runtimeControls.set(id, previousControl);
+            scheduleRetry(id, previousControl);
+        }
+        else if (previousControl) {
+            detachRuntimeState(id, previousControl);
+        }
+        throw error;
+    }
     if (mode === "pairing" && startOptions.phoneNumber && !authState.state.creds.registered) {
-        setTimeout(async () => {
-            if (control.desiredState !== SESSION_STATUS.RUNNING) {
+        control.pairingTimer = setTimeout(async () => {
+            control.pairingTimer = null;
+            if (control.desiredState !== SESSION_STATUS.RUNNING || !isActiveControl(id, control) || control.sock !== sock) {
                 return;
             }
             try {
                 const code = await sock.requestPairingCode(startOptions.phoneNumber, startOptions.pairingKey);
+                if (!isActiveControl(id, control)) {
+                    return;
+                }
                 updateLifecycleRecord(id, {
                     lastPairingCodeAt: now(),
                     phoneNumber: startOptions.phoneNumber,
@@ -954,11 +1229,17 @@ const openSessionRuntime = async (sessionId, options = {}, mode = "qr", runtimeO
                 await invokeCallback(Defaults_1.CALLBACK_KEY.ON_PAIRING_CODE, id, code);
             }
             catch (error) {
-                updateLifecycleRecord(id, {
-                    status: SESSION_STATUS.ERROR,
-                    desiredState: SESSION_STATUS.RUNNING,
-                    lastError: formatShortError(error)
-                });
+                if (!isActiveControl(id, control)) {
+                    return;
+                }
+                try {
+                    updateLifecycleRecord(id, {
+                        status: SESSION_STATUS.ERROR,
+                        desiredState: SESSION_STATUS.RUNNING,
+                        lastError: formatShortError(error)
+                    });
+                }
+                catch (_error) { }
             }
         }, 1500);
     }
@@ -977,7 +1258,7 @@ const pauseSession = async (sessionId) => {
     const record = getStoredSessionRecord(id);
     const control = runtimeControls.get(id);
     const sock = sessions.get(id);
-    if (!record && !sock) {
+    if (!record && !sock && !control) {
         throw new Error_1.WhatsappError(Defaults_1.Messages.sessionNotFound(id));
     }
     if (control) {
@@ -1016,7 +1297,7 @@ const stopSession = async (sessionId) => {
     const record = getStoredSessionRecord(id);
     const control = runtimeControls.get(id);
     const sock = sessions.get(id);
-    if (!record && !sock) {
+    if (!record && !sock && !control) {
         throw new Error_1.WhatsappError(Defaults_1.Messages.sessionNotFound(id));
     }
     if (control) {
@@ -1132,9 +1413,13 @@ const getAllSessionData = () => {
     return result;
 };
 exports.getAllSessionData = getAllSessionData;
-async function loadSessionsFromStorage() {
+async function loadSessionsFromStorage(options = {}) {
     ensureRegistryLoaded();
+    // 1.9.0: optionaler Abstand zwischen zwei Sitzungsstarts (viele Sitzungen in einem Prozess,
+    // ohne dass alle gleichzeitig bei WhatsApp anmelden). Standard 0 = Verhalten wie bisher.
+    const startDelayMs = Math.max(0, Number(options === null || options === void 0 ? void 0 : options.startDelayMs) || 0);
     const startedSessions = [];
+    let attemptedStarts = 0;
     for (const sessionInfo of (0, exports.getAllManagedSessions)()) {
         if (!sessionInfo) {
             continue;
@@ -1145,19 +1430,39 @@ async function loadSessionsFromStorage() {
         if (sessionInfo.desiredState !== SESSION_STATUS.RUNNING) {
             continue;
         }
-        if (sessions.has(sessionInfo.id)) {
+        if (sessions.has(sessionInfo.id) || runtimeControls.has(sessionInfo.id)) {
             startedSessions.push(sessionInfo.id);
             continue;
         }
+        if (startDelayMs > 0 && attemptedStarts > 0) {
+            await new Promise((resolve) => setTimeout(resolve, startDelayMs));
+        }
+        // Waehrend der Schleife (Abstaende, vorherige Starts) kann die Sitzung gestoppt, pausiert, geloescht oder
+        // schon gestartet worden sein -> unmittelbar vor dem Start den aktuellen Stand lesen.
+        const latest = (0, exports.getSessionInfo)(sessionInfo.id);
+        if (!latest || latest.desiredState !== SESSION_STATUS.RUNNING || latest.autoStart === false) {
+            continue;
+        }
+        if (sessions.has(sessionInfo.id) || runtimeControls.has(sessionInfo.id)) {
+            startedSessions.push(sessionInfo.id);
+            continue;
+        }
+        attemptedStarts += 1;
         try {
             await (0, exports.resumeSession)(sessionInfo.id, { printQR: sessionInfo.hasCredentials ? false : sessionInfo.printQR });
             startedSessions.push(sessionInfo.id);
         }
         catch (error) {
-            updateLifecycleRecord(sessionInfo.id, {
-                status: SESSION_STATUS.ERROR,
-                lastError: formatShortError(error)
-            });
+            if (isStartAbortedError(error)) {
+                continue;
+            }
+            try {
+                updateLifecycleRecord(sessionInfo.id, {
+                    status: SESSION_STATUS.ERROR,
+                    lastError: formatShortError(error)
+                });
+            }
+            catch (_error) { }
         }
     }
     return startedSessions;

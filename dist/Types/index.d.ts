@@ -68,6 +68,13 @@ export interface StartSessionParams {
      */
     browser?: [string, string, string];
 }
+export interface LoadSessionsOptions {
+    /**
+     * Wartezeit in Millisekunden zwischen zwei Sitzungsstarts (Standard 0).
+     * Verteilt die Anmeldungen vieler Sitzungen eines Prozesses über die Zeit.
+     */
+    startDelayMs?: number;
+}
 export type MessageUpdated = WAMessageUpdate & {
     sessionId: string;
     messageStatus: "error" | "pending" | "server" | "delivered" | "read" | "played";

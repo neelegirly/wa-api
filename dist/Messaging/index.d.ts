@@ -14,6 +14,18 @@ export declare function sendMessage(
     content: import("@neelegirly/baileys/lib").AnyMessageContent,
     options?: import("@neelegirly/baileys/lib").MiscMessageGenerationOptions
   ): Promise<import("@neelegirly/baileys/lib").proto.WebMessageInfo>;
+/**
+ * Sendet eine Status-Erwähnung über die Sitzung (`sock.sendStatusMentions`).
+ *
+ * @param sessionId - Session ID
+ * @param content - Inhalt der Status-Nachricht
+ * @param options - Weitere Optionen (z. B. Empfänger-JIDs)
+ */
+export declare function sendStatusMentions(
+    sessionId: string,
+    content: any,
+    options?: any
+  ): Promise<any>;
     /**
  * Sendet einen rohen WAMessage-Stanza an WhatsApp.
  *

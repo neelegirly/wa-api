@@ -1,5 +1,5 @@
 import { WASocket } from "@neelegirly/baileys/lib";
-import type { MessageReceived, MessageUpdated, SessionInfo, StartSessionParams, UpdateStatusSnapshot } from "../Types";
+import type { LoadSessionsOptions, MessageReceived, MessageUpdated, SessionInfo, StartSessionParams, UpdateStatusSnapshot } from "../Types";
 export declare const checkForUpdates: (options?: {
     force?: boolean;
 }) => Promise<UpdateStatusSnapshot>;
@@ -20,7 +20,11 @@ export declare const getSessionInfo: (sessionId: string) => SessionInfo | null;
 export declare const getSessionStatus: (sessionId: string) => SessionInfo["status"] | undefined;
 export declare const getAllManagedSessions: () => SessionInfo[];
 export declare const getAllSessionData: () => Record<string, WASocket | undefined>;
-export declare const loadSessionsFromStorage: () => Promise<string[]>;
+/**
+ * Startet alle gespeicherten Sitzungen mit `desiredState: "running"` und `autoStart !== false`.
+ * Eine Sitzung, die nicht startet, wird als `error` markiert; die übrigen starten trotzdem.
+ */
+export declare const loadSessionsFromStorage: (options?: LoadSessionsOptions) => Promise<string[]>;
 export declare const onMessageReceived: (listener: (msg: MessageReceived) => any) => void;
 export declare const onQRUpdated: (listener: ({ sessionId, qr }: {
     sessionId: string;

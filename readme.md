@@ -205,6 +205,19 @@ restoreSessions().catch(console.error)
 
 `loadSessionsFromStorage()` startet nur Sessions neu, deren `desiredState` auf `running` steht. Pausierte oder gestoppte Sessions bleiben also auch nach einem Neustart absichtlich ruhig. Kleine Sache, große Wirkung.
 
+Viele Sessions in **einem** Prozess (seit `1.9.0`):
+
+```js
+// 500 ms Abstand zwischen zwei Session-Starts – nicht alle melden sich gleichzeitig bei WhatsApp an
+await waApi.loadSessionsFromStorage({ startDelayMs: 500 })
+```
+
+- Eine Session, die nicht startet (z. B. kaputte `creds.json`), wird als `error` markiert – die übrigen starten trotzdem.
+- Fehler in der Ereignis-Verarbeitung einer Session werden protokolliert (`lastError`) und beenden nicht mehr den ganzen Prozess.
+- Wiederverbindung: 1,4 s × Versuch (höchstens 8 s) plus bis zu 25 % Zufallsstreuung, bis `retryLimit` (Standard 10). `stopSession()`, `pauseSession()`, `deleteSession()` und ein neuer Start brechen eine wartende Wiederverbindung sauber ab.
+- Die WhatsApp-Web-Version wird einmal je Prozess geholt (10 s Zeitgrenze, 10 min Zwischenspeicher, Rückfallwert 90 s, nach Statuscode 405 neu).
+- Bricht eine Verbindung ab oder wird eine Session gestoppt, liefert der alte Socket noch gepufferte Nachrichten an `onMessageReceived`/`onMessageUpdate`, bevor er abgemeldet wird; Verbindungsstatus und Zugangsdaten kommen nur noch vom aktuellen Socket.
+
 ---
 
 ## 📲 Session Management
@@ -329,8 +342,10 @@ console.log(waApi.getUpdateStatus())
 | `getSessionInfo(id)` | Liefert detaillierte Session-Metadaten |
 | `getSessionStatus(id)` | Liefert nur den Lifecycle-Status |
 | `getAllManagedSessions()` | Listet alle bekannten Sessions, auch offline |
-| `loadSessionsFromStorage()` | Stellt autostartbare Sessions nach Neustart wieder her |
-| `sendMessage(sessionId, jid, content, options)` | Sendet Nachrichten über eine Session |
+| `loadSessionsFromStorage(options?)` | Stellt autostartbare Sessions nach Neustart wieder her (`{ startDelayMs }` optional) |
+| `sendMessage(sessionId, jid, content, options)` | Sendet Nachrichten über eine Session (Telefonnummer oder JID) |
+| `sendStatusMentions(sessionId, content, options)` | Status-Erwähnung über eine Session |
+| `relayMessage(sessionId, jid, content, options)` | Rohes Nachrichten-Stanza über eine Session senden |
 
 ### Unterstützte Content-Typen
 
