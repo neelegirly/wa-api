@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.9.1
+
+- Abhängigkeit `@neelegirly/baileys` `2.3.0` → `2.3.1`, weiterhin **exakt** gepinnt. Damit kommt
+  `@neelegirly/libsignal` `1.0.35` (statt `1.0.34`) bei wa-api-Nutzern an.
+- **Event-Loop-Freigabe:** libsignal 1.0.35 gibt beim Durchprobieren vieler Sitzungen (z. B. „Bad MAC“ gegen
+  einen Datensatz mit Tausenden Sitzungen) den Event-Loop regelmäßig frei. Andere Sitzungen und Timer im selben
+  Prozess laufen in der Zwischenzeit weiter, statt sekundenlang zu warten. Reihenfolge und Ergebnis der
+  Entschlüsselung bleiben gleich.
+- Sonst keine Änderung an Code, Schnittstelle oder anderen Abhängigkeiten.
+
+PATCH: nur die Baileys-Version angehoben. `test/baileys-contract.test.js` ist gegen das echte Baileys 2.3.1 grün.
+Frisches `npm ci --omit=dev --ignore-scripts` (Node 22.22.3, npm 10.9.8): 123 Pakete, 65 MB `node_modules` –
+gleich wie 1.9.0.
+
 ## v1.9.0
 
 - Abhängigkeit `@neelegirly/baileys` auf `2.3.0` angehoben (veröffentlicht).
