@@ -1,5 +1,23 @@
 # Changelog
 
+## v1.9.2
+
+- **WhatsApp-Web-Version aus zwei Quellen (behebt die 405-Schleife):** Am 01.12.2026 ~00:24 UTC endeten alle
+  Verbindungen mit Statuscode 405, weil WhatsApp die Client-Version `2.3000.1043857760` nicht mehr annahm. Die
+  Selbstheilung (nach 405 neu holen) fragte nur den Versions-Pin im Original-Baileys-Repo
+  (`fetchLatestBaileysVersion`) — dort stand noch dieselbe alte Version, also folgte 405 auf 405. Jetzt wird
+  zusätzlich die Version abgefragt, die WhatsApp Web selbst ausliefert (`fetchLatestWaWebVersion`, damals
+  `2.3000.1056616254`). Online geholte Werte gehen vor eingebauten Rückfallwerten, darunter gewinnt die neueste.
+  Fällt eine Quelle aus, gilt die andere.
+- Scheitern beide Abfragen, gilt die Version aus `baileys-version.json` (90 s gemerkt, wie bisher der Rückfallwert)
+  statt eines Sockets ohne Version.
+- Ältere Baileys ohne `fetchLatestWaWebVersion` fragen weiter nur den Pin. Zwischenspeicher (10 min online, 90 s
+  Rückfall), Zeitgrenze (10 s je Abfrage, beide parallel) und „nach 405 sofort neu“ bleiben gleich.
+
+PATCH: keine Änderung an Schnittstelle oder Abhängigkeiten (`@neelegirly/baileys` bleibt exakt `2.3.1`).
+Neu: `test/version-sources.test.js` (gegen den Stand 1.9.1 rot, mit dem Fix grün); die Baileys-Attrappe kennt jetzt
+`fetchLatestWaWebVersion`.
+
 ## v1.9.1
 
 - Abhängigkeit `@neelegirly/baileys` `2.3.0` → `2.3.1`, weiterhin **exakt** gepinnt. Damit kommt
