@@ -34,6 +34,13 @@ const WA_VERSION_CACHE_MS = 10 * 60 * 1000;
 const WA_VERSION_FALLBACK_CACHE_MS = 90 * 1000;
 const WA_VERSION_FETCH_TIMEOUT_MS = 10000;
 const WA_VERSION_OUTDATED_CODE = 405;
+// Rejected access/protocol and a replacement connection need an explicit operator decision,
+// not another automatic login attempt. Keep the existing credentials for that decision.
+const MANUAL_RESUME_DISCONNECT_CODES = new Set([
+    baileys.DisconnectReason.forbidden,
+    baileys.DisconnectReason.multideviceMismatch,
+    baileys.DisconnectReason.connectionReplaced
+].filter(Number.isInteger));
 const START_ABORTED_CODE = "SESSION_START_ABORTED";
 // Ein ersetzter Socket darf noch gepufferte Nachrichten abliefern. Laufende Baileys-Abfragen warten nach end()
 // bis defaultQueryTimeoutMs (end() entfernt die close-Listener des WebSockets), daher etwas laenger warten.
@@ -964,7 +971,8 @@ const attachSocketEventProcessor = (sessionId, sock, control) => {
                 waVersionCache = null;
             }
             const attempts = retryCount.get(sessionId) || 0;
-            const canRetry = statusCode !== baileys.DisconnectReason.loggedOut && attempts < normalizePositiveNumber(control.startOptions.retryLimit, DEFAULT_RETRY_LIMIT);
+            const requiresManualResume = MANUAL_RESUME_DISCONNECT_CODES.has(statusCode);
+            const canRetry = !requiresManualResume && statusCode !== baileys.DisconnectReason.loggedOut && attempts < normalizePositiveNumber(control.startOptions.retryLimit, DEFAULT_RETRY_LIMIT);
             const lastError = formatShortError((update.lastDisconnect === null || update.lastDisconnect === void 0 ? void 0 : update.lastDisconnect.error) || `disconnect-${statusCode || "unknown"}`);
             if (canRetry) {
                 releaseSocketForRetry(sessionId, control);
@@ -999,7 +1007,7 @@ const attachSocketEventProcessor = (sessionId, sock, control) => {
             else {
                 updateLifecycleRecord(sessionId, {
                     status: SESSION_STATUS.ERROR,
-                    desiredState: SESSION_STATUS.RUNNING,
+                    desiredState: requiresManualResume ? SESSION_STATUS.STOPPED : SESSION_STATUS.RUNNING,
                     runtimeOnline: false,
                     retryCount: 0,
                     lastDisconnectedAt: now(),

@@ -1,5 +1,24 @@
 # Changelog
 
+## v1.9.4
+
+- **Keine automatische Anmeldung nach endgültiger Ablehnung:** Nach `forbidden` (403),
+  `multideviceMismatch` (411) oder `connectionReplaced` (440) endet die Sitzung sichtbar mit
+  `status: error`, dem echten `lastDisconnectCode` und dauerhaftem `desiredState: stopped`.
+  Zuvor wurden auch diese Fälle bis zu zehnmal neu verbunden. Das konnte gegen eine andere
+  aktive Verbindung arbeiten oder eine bereits abgelehnte Anmeldung wiederholen.
+- Zugangsdaten und Registry bleiben erhalten; kein Logout, keine neue Registrierung und kein
+  Löschen von Schlüsseln. `resumeSession()` bzw. `startSession()` bleiben nach Behebung der
+  Ursache verfügbar. Andere Sitzungen laufen weiter. Ein normaler Speicher-Restore startet
+  die abgewiesene Sitzung nicht erneut.
+- Zeitweilige Verbindungsfehler, Status 405 mit frischer Versionsabfrage und Status 515 nach
+  erfolgreicher Kopplung behalten den vorhandenen begrenzten Wiederverbindungsweg.
+  Nur echte Abmeldung (401) entfernt weiterhin die Zugangsdaten.
+
+PATCH: keine API- oder Sessionformat-Änderung; Baileys-Abhängigkeit bleibt exakt `2.3.2`.
+Regressionen für alle drei Fälle waren gegen 1.9.3 rot und sind mit der Korrektur grün.
+Dies ist kein Nachweis einer produktiven WhatsApp-Anmeldung oder Veröffentlichung.
+
 ## v1.9.3
 
 - **baileys 2.3.2: Versionswächter in baileys selbst, mitgelieferte Version 2.3000.1056633114.** Abhängigkeit
