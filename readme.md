@@ -66,7 +66,7 @@ This release clarifies the ecosystem structure and removes workspace/core confus
 [![npm](https://img.shields.io/npm/v/%40neelegirly%2Fwa-api?style=for-the-badge&color=ff69b4&logo=npm)](https://www.npmjs.com/package/@neelegirly/wa-api)
 
 <p align="center">
-  <img src="https://files.catbox.moe/c5adb6.jpeg" width="780" alt="@neelegirly/wa-api Hero" />
+  <img src="https://raw.githubusercontent.com/neelegirly/wa-api/dba46329a8e90bfc814e214ba1c54f2afdf0f908/assets/neelegirly.jpg" width="780" alt="@neelegirly/wa-api Hero" />
 </p>
 
 <p align="center"><sub>2026 Glow-Up Edition · Session Registry · <code>_neelegirly</code> · abgestimmt auf <strong>@neelegirly/baileys 2.2.22</strong></sub></p>
