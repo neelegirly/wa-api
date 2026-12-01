@@ -764,13 +764,49 @@ const createStartAbortedError = (sessionId) => {
     return error;
 };
 const isStartAbortedError = (error) => Boolean(error) && error.code === START_ABORTED_CODE;
+// WhatsApp-Web-Version aus zwei Quellen (1.9.2). Der Pin im Original-Baileys-Repo (fetchLatestBaileysVersion) hinkt
+// WhatsApp manchmal hinterher: Dann endet jede Verbindung mit 405, und das Neuholen nach 405 liefert wieder dieselbe
+// veraltete Version — eine Endlosschleife (so am 01.12.2026 bei allen Sitzungen). Deshalb wird zusätzlich die
+// Version abgefragt, die WhatsApp Web selbst ausliefert (fetchLatestWaWebVersion, sw.js). Online geholte Werte gehen
+// vor eingebauten Rückfallwerten (isLatest === false), darunter gewinnt die neueste. Fällt eine Quelle aus, gilt die
+// andere; ältere Baileys ohne fetchLatestWaWebVersion fragen nur den Pin.
+const compareWaVersions = (a, b) => {
+    for (let i = 0; i < 3; i += 1) {
+        const d = (Number(a && a[i]) || 0) - (Number(b && b[i]) || 0);
+        if (d) {
+            return d;
+        }
+    }
+    return 0;
+};
+const pickNewestWaVersion = async () => {
+    const ask = (fn) => (typeof fn === "function"
+        ? Promise.resolve().then(() => fn({ timeout: WA_VERSION_FETCH_TIMEOUT_MS })).catch(() => null)
+        : Promise.resolve(null));
+    const results = await Promise.all([ask(baileys.fetchLatestBaileysVersion), ask(baileys.fetchLatestWaWebVersion)]);
+    const valid = results.filter((r) => r && Array.isArray(r.version) && r.version.length === 3);
+    if (!valid.length) {
+        // Beide Abfragen ohne verwertbares Ergebnis: die Version, die Baileys mitbringt (baileys-version.json),
+        // als Rückfallwert (isLatest false → nur 90 s gemerkt). Fehlt auch sie, klar scheitern statt mit
+        // `version: undefined` einen kaputten Socket zu bauen.
+        const baseline = resolveWaWebBaseline();
+        const version = baseline ? baseline.split(".").map(Number) : [];
+        if (version.length === 3 && version.every(Number.isFinite)) {
+            return { version, isLatest: false };
+        }
+        throw new Error("WhatsApp-Web-Version nicht bestimmbar (beide Abfragen gescheitert)");
+    }
+    const newestFirst = (a, b) => compareWaVersions(b.version, a.version);
+    const online = valid.filter((r) => r.isLatest !== false).sort(newestFirst);
+    return online.length ? online[0] : valid.sort(newestFirst)[0];
+};
 const resolveWaVersion = async () => {
     if (waVersionCache && now() - waVersionCache.at < waVersionCache.ttl) {
         return waVersionCache.value;
     }
     if (!waVersionPromise) {
         waVersionPromise = Promise.resolve()
-            .then(() => baileys.fetchLatestBaileysVersion({ timeout: WA_VERSION_FETCH_TIMEOUT_MS }))
+            .then(() => pickNewestWaVersion())
             .then((result) => {
             // Online-Ergebnis 10 min merken, den eingebauten Rueckfallwert nur 90 s (dann neuer Versuch).
             if (result && Array.isArray(result.version)) {

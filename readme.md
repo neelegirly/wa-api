@@ -215,7 +215,7 @@ await waApi.loadSessionsFromStorage({ startDelayMs: 500 })
 - Eine Session, die nicht startet (z. B. kaputte `creds.json`), wird als `error` markiert – die übrigen starten trotzdem.
 - Fehler in der Ereignis-Verarbeitung einer Session werden protokolliert (`lastError`) und beenden nicht mehr den ganzen Prozess.
 - Wiederverbindung: 1,4 s × Versuch (höchstens 8 s) plus bis zu 25 % Zufallsstreuung, bis `retryLimit` (Standard 10). `stopSession()`, `pauseSession()`, `deleteSession()` und ein neuer Start brechen eine wartende Wiederverbindung sauber ab.
-- Die WhatsApp-Web-Version wird einmal je Prozess geholt (10 s Zeitgrenze, 10 min Zwischenspeicher, Rückfallwert 90 s, nach Statuscode 405 neu).
+- Die WhatsApp-Web-Version wird einmal je Prozess geholt (10 s Zeitgrenze, 10 min Zwischenspeicher, Rückfallwert 90 s, nach Statuscode 405 neu). Gefragt werden zwei Quellen: der Versions-Pin im Baileys-Repo und die Version, die WhatsApp Web selbst ausliefert; die neuere online geholte gewinnt (ab 1.9.2 — ein veralteter Pin führt nicht mehr zur 405-Schleife).
 - Bricht eine Verbindung ab oder wird eine Session gestoppt, liefert der alte Socket noch gepufferte Nachrichten an `onMessageReceived`/`onMessageUpdate`, bevor er abgemeldet wird; Verbindungsstatus und Zugangsdaten kommen nur noch vom aktuellen Socket.
 
 ---

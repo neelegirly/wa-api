@@ -172,6 +172,14 @@ const createFakeBaileys = (options = {}) => {
         /** wenn gesetzt: useMultiFileAuthState wartet auf dieses Promise */
         authGate: null,
         versionResult: { version: [2, 3000, 1], isLatest: true },
+        /** wenn gesetzt: fetchLatestBaileysVersion wirft diesen Fehler */
+        versionError: null,
+        /** Aufrufe von fetchLatestWaWebVersion (Version, die WhatsApp Web selbst ausliefert) */
+        webVersionCalls: [],
+        /** Vorgabe: sw.js nicht erreichbar → eingebauter Rückfallwert (älter als jede Testversion) */
+        webVersionResult: { version: [2, 3000, 0], isLatest: false, error: new Error("sw.js nicht erreichbar") },
+        /** wenn gesetzt: fetchLatestWaWebVersion wirft diesen Fehler */
+        webVersionError: null,
         pairingError: null,
         socketsFor(sessionId) {
             return fake.sockets.filter((sock) => sock.sessionId === sessionId);
@@ -197,7 +205,17 @@ const createFakeBaileys = (options = {}) => {
             if (fake.versionGate) {
                 await fake.versionGate;
             }
+            if (fake.versionError) {
+                throw fake.versionError;
+            }
             return fake.versionResult;
+        },
+        fetchLatestWaWebVersion: async (options) => {
+            fake.webVersionCalls.push(options);
+            if (fake.webVersionError) {
+                throw fake.webVersionError;
+            }
+            return fake.webVersionResult;
         },
         useMultiFileAuthState: async (dir) => {
             const sessionId = sessionIdFromDir(dir);
