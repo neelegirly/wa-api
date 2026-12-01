@@ -770,6 +770,8 @@ const isStartAbortedError = (error) => Boolean(error) && error.code === START_AB
 // Version abgefragt, die WhatsApp Web selbst ausliefert (fetchLatestWaWebVersion, sw.js). Online geholte Werte gehen
 // vor eingebauten Rückfallwerten (isLatest === false), darunter gewinnt die neueste. Fällt eine Quelle aus, gilt die
 // andere; ältere Baileys ohne fetchLatestWaWebVersion fragen nur den Pin.
+// 1.9.3: Meldet fetchLatestBaileysVersion ein Feld `quelle` (Versionswächter ab @neelegirly/baileys 2.3.2), hat
+// Baileys beide Quellen schon selbst gefragt; dann gilt sein Ergebnis allein (eine sw.js-Abfrage je Auflösung).
 const compareWaVersions = (a, b) => {
     for (let i = 0; i < 3; i += 1) {
         const d = (Number(a && a[i]) || 0) - (Number(b && b[i]) || 0);
@@ -783,8 +785,16 @@ const pickNewestWaVersion = async () => {
     const ask = (fn) => (typeof fn === "function"
         ? Promise.resolve().then(() => fn({ timeout: WA_VERSION_FETCH_TIMEOUT_MS })).catch(() => null)
         : Promise.resolve(null));
-    const results = await Promise.all([ask(baileys.fetchLatestBaileysVersion), ask(baileys.fetchLatestWaWebVersion)]);
-    const valid = results.filter((r) => r && Array.isArray(r.version) && r.version.length === 3);
+    const isValid = (r) => Boolean(r) && Array.isArray(r.version) && r.version.length === 3;
+    const pin = await ask(baileys.fetchLatestBaileysVersion);
+    // 1.9.3: Ab @neelegirly/baileys 2.3.2 fragt fetchLatestBaileysVersion selbst WhatsApp Web (sw.js) und den Pin,
+    // verwirft unplausible Werte, liefert nie eine ältere als die mitgelieferte Version und meldet `quelle`. Dann
+    // ist eine zweite sw.js-Abfrage überflüssig — und würde die Plausibilitätsprüfung von Baileys umgehen.
+    if (isValid(pin) && typeof pin.quelle === "string") {
+        return pin;
+    }
+    const results = [pin, await ask(baileys.fetchLatestWaWebVersion)];
+    const valid = results.filter(isValid);
     if (!valid.length) {
         // Beide Abfragen ohne verwertbares Ergebnis: die Version, die Baileys mitbringt (baileys-version.json),
         // als Rückfallwert (isLatest false → nur 90 s gemerkt). Fehlt auch sie, klar scheitern statt mit

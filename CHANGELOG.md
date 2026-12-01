@@ -1,5 +1,24 @@
 # Changelog
 
+## v1.9.3
+
+- **baileys 2.3.2: Versionswächter in baileys selbst, mitgelieferte Version 2.3000.1056633114.** Abhängigkeit
+  `@neelegirly/baileys` `2.3.1` → `2.3.2`, weiterhin **exakt** gepinnt (`@neelegirly/libsignal` bleibt `1.0.35`).
+  `fetchLatestBaileysVersion` fragt dort WhatsApp Web (sw.js) und den Versions-Pin gleichzeitig, verwirft
+  unplausible Werte, liefert nie eine ältere als die mitgelieferte Version und meldet die Herkunft im Feld `quelle`
+  (`whatsapp-web`, `upstream-pin` oder `eingebaut`). Damit kommt der 405-Fix auch dort an, wo nur baileys gefragt wird.
+- **Eine sw.js-Abfrage je Auflösung:** Meldet `fetchLatestBaileysVersion` ein Feld `quelle`, übernimmt wa-api dieses
+  Ergebnis (samt `isLatest`) und fragt `fetchLatestWaWebVersion` nicht noch einmal. Vorher wurde sw.js doppelt
+  gefragt, und eine unplausible sw.js-Revision hätte die Plausibilitätsprüfung von baileys über den direkten Ruf
+  umgangen. Ohne `quelle` (ältere baileys, oder die Abfrage wirft) gilt weiter die Zwei-Quellen-Auswahl aus 1.9.2;
+  die zweite Quelle wird dann nach der ersten gefragt (je höchstens 10 s).
+- Zwischenspeicher (10 min online, 90 s Rückfall) und „nach 405 sofort neu holen“ bleiben gleich.
+
+PATCH: keine Änderung an der Schnittstelle; sonst keine Abhängigkeit geändert. Neu: `test/version-quelle.test.js`
+(Attrappe im Verhalten von baileys 2.3.2 mit `quelle`; gegen den Stand 1.9.2 rot, mit 1.9.3 grün).
+`test/baileys-contract.test.js`: Der Pin im Optionen-Test liegt jetzt knapp über der mitgelieferten Version (2.3.2
+nimmt nie eine ältere); neuer Vertrag „`quelle` vorhanden, nie älter als mitgeliefert“ gegen die echte baileys.
+
 ## v1.9.2
 
 - **WhatsApp-Web-Version aus zwei Quellen (behebt die 405-Schleife):** Am 01.12.2026 ~00:24 UTC endeten alle

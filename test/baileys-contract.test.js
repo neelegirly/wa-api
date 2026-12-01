@@ -77,19 +77,53 @@ test("echter Socket: end() meldet connection.update/close synchron über ev.proc
     await new Promise((resolve) => setTimeout(resolve, 50));
 });
 
+// Ab baileys 2.3.2 gilt nie eine ältere als die mitgelieferte Version → der Pin im Test liegt knapp darüber.
+const mitgeliefert = require("@neelegirly/baileys/lib/Defaults/baileys-version.json").version;
+const knappNeuer = [mitgeliefert[0], mitgeliefert[1], mitgeliefert[2] + 1];
+
 test("fetchLatestBaileysVersion reicht Optionen an axios weiter (Zeitgrenze kommt an)", async () => {
     let received = null;
     const result = await baileys.fetchLatestBaileysVersion({
         timeout: 10000,
         adapter: async (config) => {
             received = config;
-            return { data: { version: [2, 3000, 4242] }, status: 200, statusText: "OK", headers: {}, config };
+            return { data: { version: knappNeuer }, status: 200, statusText: "OK", headers: {}, config };
         }
     });
     assert.ok(received, "eigener axios-Adapter wurde benutzt (Optionen kommen an)");
     assert.equal(received.timeout, 10000);
-    assert.deepEqual(result.version, [2, 3000, 4242]);
+    assert.deepEqual(result.version, knappNeuer);
     assert.notEqual(result.isLatest, false);
+});
+
+test("Versionswächter (baileys ≥ 2.3.2): fetchLatestBaileysVersion meldet `quelle`, nie älter als mitgeliefert", async (t) => {
+    // wa-api 1.9.3 übernimmt bei vorhandenem `quelle` das Ergebnis ohne zweite sw.js-Abfrage. Nur prüfbar, wenn die
+    // installierte Baileys der gepinnten entspricht (ein veralteter node_modules-Spiegel wird übersprungen, nicht grün).
+    const gepinnt = require("../package.json").dependencies["@neelegirly/baileys"];
+    const installiert = require("@neelegirly/baileys/package.json").version;
+    if (installiert !== gepinnt) {
+        t.skip(`installierte Baileys ${installiert} ≠ gepinnte ${gepinnt}`);
+        return;
+    }
+    const antwort = (data) => async (config) => ({ data, status: 200, statusText: "OK", headers: {}, config });
+    const pin = await baileys.fetchLatestBaileysVersion({ timeout: 10000, adapter: antwort({ version: knappNeuer }) });
+    assert.deepEqual(pin.version, knappNeuer);
+    assert.equal(pin.isLatest, true);
+    assert.equal(pin.quelle, "upstream-pin");
+
+    const alt = await baileys.fetchLatestBaileysVersion({ timeout: 10000, adapter: antwort({ version: [2, 3000, 4242] }) });
+    assert.deepEqual(alt.version, mitgeliefert, "älterer Pin → mitgelieferte Version");
+    assert.equal(alt.quelle, "eingebaut");
+
+    const offline = await baileys.fetchLatestBaileysVersion({
+        timeout: 10000,
+        adapter: async () => {
+            throw new Error("offline");
+        }
+    });
+    assert.equal(offline.isLatest, false);
+    assert.deepEqual(offline.version, mitgeliefert);
+    assert.equal(offline.quelle, "eingebaut");
 });
 
 test("Rückfall: Fehler bei der Versionsabfrage liefert isLatest === false und eine eingebaute Version", async () => {
