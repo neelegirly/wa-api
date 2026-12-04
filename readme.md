@@ -1,85 +1,51 @@
-<pre align="center">
-💖 Neelegirly Ecosystem Clean Stability Update 💖
-4 Packages · 1 App · PM2 only runs the app
-</pre>
-
-# 💌 @neelegirly/wa-api
-
-Session manager layer for QR, pairing code, reconnect, and multi-session apps.
-
-## Clean Architecture
-
-```text
-@neelegirly/libsignal
-        ↓
-@neelegirly/baileys
-        ↓
-@neelegirly/wa-api
-        ↓
-App (PM2 managed)
-        ↓
-@neelegirly/downloader (optional utility)
-```
-
-## Official Package Role
-
-- WA-API handles sessions internally
-- PM2 should only run the app
-- No PM2 process per session
-
-## PM2 Rule
-
-> WA-API handles sessions internally. PM2 only runs the app.
-
-Start your app with PM2 like this:
-
-```bash
-pm2 start index.js --name bot
-```
-
-Do not start one PM2 process per session. Sessions belong inside the app through `@neelegirly/wa-api`.
-
-## Install
-
-```bash
-npm install @neelegirly/wa-api
-```
-
-## Clean Stability Release
-
-This release clarifies the ecosystem structure and removes workspace/core confusion from the documentation.
-
-
----
-
 <div align="center">
 
 # 💌 @neelegirly/wa-api 💌
 
-### *Multi-Session WhatsApp – jetzt mit echtem Lifecycle-Management*
-### *QR · Pairing · Pause/Resume · PM2-Ready · Update Notify*
+### *Multi-Session-WhatsApp für Bots — mit echtem Lifecycle-Management*
+### *QR · Pairing-Code · Pause/Resume · PM2-ready · Self-Healing gegen 405*
 
-[![Version](https://img.shields.io/badge/Version-1.8.6-ff69b4?style=for-the-badge&logo=npm)](https://www.npmjs.com/package/@neelegirly/wa-api)
-[![Baileys](https://img.shields.io/badge/%40neelegirly%2Fbaileys-2.2.22-9b59b6?style=for-the-badge)](https://www.npmjs.com/package/@neelegirly/baileys)
-[![Libsignal](https://img.shields.io/badge/%40neelegirly%2Flibsignal-1.0.31-f4a261?style=for-the-badge)](https://www.npmjs.com/package/@neelegirly/libsignal)
-[![Downloader](https://img.shields.io/badge/%40neelegirly%2Fdownloader-0.1.65-c77dff?style=for-the-badge)](https://www.npmjs.com/package/@neelegirly/downloader)
-[![npm](https://img.shields.io/npm/v/%40neelegirly%2Fwa-api?style=for-the-badge&color=ff69b4&logo=npm)](https://www.npmjs.com/package/@neelegirly/wa-api)
+[![npm](https://img.shields.io/npm/v/%40neelegirly%2Fwa-api?style=for-the-badge&color=c77dff&logo=npm)](https://www.npmjs.com/package/@neelegirly/wa-api)
+[![baileys](https://img.shields.io/npm/v/%40neelegirly%2Fbaileys?style=for-the-badge&color=ff69b4&label=baileys)](https://www.npmjs.com/package/@neelegirly/baileys)
+[![libsignal](https://img.shields.io/npm/v/%40neelegirly%2Flibsignal?style=for-the-badge&color=f4a261&label=libsignal)](https://www.npmjs.com/package/@neelegirly/libsignal)
+[![Node](https://img.shields.io/badge/Node-22%20%C2%B7%2024%20getestet-4caf50?style=for-the-badge&logo=node.js)](https://nodejs.org)
 
 <p align="center">
-  <img src="https://files.catbox.moe/c5adb6.jpeg" width="780" alt="@neelegirly/wa-api Hero" />
+  <img src="https://raw.githubusercontent.com/neelegirly/wa-api/main/docs/bilder/neele.jpg" width="320" alt="Neele · @neelegirly/wa-api" />
 </p>
 
-<p align="center"><sub>2026 Glow-Up Edition · Session Registry · <code>_neelegirly</code> · abgestimmt auf <strong>@neelegirly/baileys 2.2.22</strong></sub></p>
+<p align="center"><sub>gepflegt von <strong>Neele Girl</strong> · Session Registry · <code>_neelegirly</code> · läuft auf <strong>@neelegirly/baileys</strong> + <strong>@neelegirly/libsignal</strong></sub></p>
 
-[**Installation**](#-installation) · [**Quickstart**](#-quickstart) · [**Lifecycle**](#-session-management) · [**Storage**](#-storage--credential-migration) · [**API**](#-api-overview) · [**Release Notes**](#-release-notes-185)
+[**Neu**](#-neu-in-19) · [**Installation**](#-installation) · [**Quickstart**](#-quickstart) · [**Lifecycle**](#-session-management) · [**Storage**](#-storage--credential-migration) · [**API**](#-api-overview) · [**Release Notes**](#-release-notes)
 
 </div>
 
 ---
 
-## ✨ Was ist `@neelegirly/wa-api`?
+## ✨ Neu in 1.9
+
+| | Was | Kurz erklärt |
+|---|---|---|
+| 🩹 | **Schluss mit der 405-Schleife** (`1.9.2`, `1.9.3`) | Die WhatsApp-Web-Version kommt aus zwei Quellen — direkt von WhatsApp Web und vom Versions-Pin. Die neueste plausible gewinnt, fällt eine Quelle aus, gilt die andere. Nach einem 405 wird sofort neu geholt. |
+| ⏱️ | **Kein Hänger bei vielen alten Sessions** (`1.9.1`) | Über libsignal `1.0.35` bekommt der Event-Loop beim Durchprobieren tausender Sessions regelmäßig Luft — andere Sessions und Timer laufen weiter. |
+| 📦 | **Schlanke Laufzeit** (`1.9.0`) | `jest` ist keine Laufzeit-Abhängigkeit mehr, Tests laufen mit `node --test`; alle Exporte aus 1.8.15 bleiben, per Test abgesichert. |
+| 🎵 | **Als Nächstes: baileys 2.4** | Neues WhatsApp-Schema, Sound-Sticker und Umfragen V5/V6 kommen mit wa-api `1.9.4` bis zu deinen Bots. |
+
+## 💖 Was ist `@neelegirly/wa-api`?
 
 `@neelegirly/wa-api` ist die komfortable Multi-Session-Schicht über `@neelegirly/baileys`. Der Wrapper nimmt dir den nervigen Teil ab: Session-Lifecycle, Credential-Handling, QR-/Pairing-Callbacks, Update-Status und PM2-freundliches Wiederanlaufen nach Neustarts.
+
+```text
+@neelegirly/libsignal   🔐 Krypto-Kern
+        ↓
+@neelegirly/baileys     🌸 WhatsApp-Web-Socket, Nachrichten, Events
+        ↓
+@neelegirly/wa-api      💌 Multi-Session, QR/Pairing, Neustarts (dieses Paket)
+        ↓
+deine App               PM2 startet nur die App — die Sessions verwaltet wa-api
+```
+
+> **PM2-Regel:** `pm2 start index.js --name bot` — **ein** Prozess für die App, nicht einer pro Session.
 
 ### Highlights auf einen Blick
 
@@ -87,61 +53,29 @@ This release clarifies the ecosystem structure and removes workspace/core confus
 |---------|--------------|--------|
 | 🔀 Managed Multi-Session | Mehrere Sessions parallel inklusive Registry und Offline-Sicht | ✅ |
 | ⏯️ Lifecycle API | `start`, `pause`, `stop`, `resume`, `delete` pro Session | ✅ |
-| 💾 Credential-Migration | Standard ist jetzt `_neelegirly`, Legacy `_credentials_neelegirly` und `_credentials` bleiben kompatibel | ✅ |
+| 💾 Credential-Migration | Standard ist `_neelegirly`, Legacy `_credentials_neelegirly` und `_credentials` bleiben kompatibel | ✅ |
 | 🧠 PM2 Ready | `desiredState`, `autoStart` und `loadSessionsFromStorage()` für Warm-Restarts | ✅ |
 | 🔔 Update Notify | Wrapper- und Baileys-Status im Start- und QR-Flow | ✅ |
 | 📱 QR & Pairing | QR-Login, Pairing-Code, Retry-Limits und Callbacks | ✅ |
-
----
-
-## 🆕 Was sich in `v1.8.6` geändert hat
-
-- ✅ Stack auf `@neelegirly/baileys 2.2.22` und `@neelegirly/libsignal 1.0.31` aktualisiert
-- ✅ Baileys übernimmt die aktuellen WA-API-/USync-Patches plus libsignal-TypeScript-Definitionen
-- ✅ Link-Preview-Redirect-Retry und serverseitige MEX-Notifications im Baileys-Unterbau enthalten
-- ✅ WhatsApp-Web-, Private-Chat- und Session-Lifecycle-Code bleibt unverändert zur stabilen `1.8.4`-Basis
-
-## 🆕 Was sich in `v1.8.4` geändert hat
-
-- ✅ `messages.upsert` verarbeitet jetzt alle Nachrichten im Batch statt nur `messages[0]`
-- ✅ `messages.update` verarbeitet jetzt alle Update-Einträge statt nur `[0]`
-- ✅ QR-, Pairing-, Connected-, Disconnected- und Message-Callbacks unterstützen jetzt mehrere Listener parallel
-- ✅ `upsertType` wird an Downstream-Handler weitergereicht, damit Retry-/Placeholder-Flows sauber erkannt werden können
-- ✅ QR-Terminalausgabe prüft jetzt die effektive Listener-Menge statt nur einen Singleton-Eintrag
-- ✅ Behebt reale Placeholder-/Retry-Probleme in Multi-Session-Bots, die sonst auf unvollständige Nachrichten zu früh reagieren konnten
-
-## 🆕 Was sich in `v1.8.3` / `v1.8.2` geändert hat
-
-- ✅ Neues Session-Lifecycle-Management mit `pauseSession()`, `stopSession()`, `resumeSession()` und `deleteSession()`
-- ✅ Neuer Standard-Root für Sessions: `sessions_neelegirly/.neelegirly-session-registry.json`
-- ✅ Legacy-Root `wa_credentials` bleibt vollständig kompatibel und wird automatisch mit übernommen
-- ✅ Neuer Credential-Standard: `${sessionId}_neelegirly`
-- ✅ Alte `_credentials_neelegirly`- und `_credentials`-Ordner werden weiter erkannt und bei Bedarf sauber migriert
-- ✅ `getSessionInfo()`, `getSessionStatus()` und `getAllManagedSessions()` für Runtime- und Offline-Status
-- ✅ Verbesserter Update-Check für `@neelegirly/wa-api` und `@neelegirly/baileys`
-- ✅ PM2-freundliches Autostart-Verhalten über `desiredState` statt blindem Dauer-Reconnect
+| 🌐 Self-Healing Version | aktuelle WhatsApp-Web-Version aus zwei Quellen, Neuversuch nach 405 | ✅ |
 
 ---
 
 ## 🚀 Installation
 
-### npm
-
 ```bash
-npm install @neelegirly/wa-api@1.8.6 @neelegirly/baileys@2.2.22 @neelegirly/libsignal@1.0.31 @neelegirly/downloader@0.1.65 --save-exact
+npm install @neelegirly/wa-api
 ```
 
-### yarn
+`@neelegirly/baileys` und `@neelegirly/libsignal` kommen exakt gepinnt mit — du musst sie nicht selbst installieren.
+
+### Update eines bestehenden Setups
 
 ```bash
-yarn add @neelegirly/wa-api@1.8.6 @neelegirly/baileys@2.2.22 @neelegirly/libsignal@1.0.31 @neelegirly/downloader@0.1.65 --exact
+npm install @neelegirly/wa-api@latest --save-exact
 ```
 
-### pnpm
-
-```bash
-pnpm add @neelegirly/wa-api@1.8.6 @neelegirly/baileys@2.2.22 @neelegirly/libsignal@1.0.31 @neelegirly/downloader@0.1.65 --save-exact
-```
+Danach die App einmal neu starten; die Sessions laufen mit ihren gespeicherten Zugangsdaten weiter (kein neuer QR nötig).
 
 ### Import
 
@@ -152,8 +86,6 @@ const waApi = require('@neelegirly/wa-api')
 ```ts
 import * as waApi from '@neelegirly/wa-api'
 ```
-
-> Der empfohlene Stack für diesen Release ist: `1.8.6 / 2.2.22 / 1.0.31 / 0.1.65`.
 
 ---
 
@@ -376,7 +308,16 @@ console.log(waApi.getUpdateStatus())
 
 ---
 
-## 📝 Release Notes `1.8.6`
+## 📝 Release Notes
+
+- **`1.9.3`** — 🛡️ baileys `2.3.2` mit Versionswächter; nur noch eine sw.js-Abfrage je Auflösung, Herkunft im Feld `quelle`.
+- **`1.9.2`** — 🩹 WhatsApp-Web-Version aus zwei Quellen: behebt die 405-Schleife vom 01.12.2026.
+- **`1.9.1`** — ⏱️ baileys `2.3.1` → libsignal `1.0.35` mit Event-Loop-Freigabe.
+- **`1.9.0`** — 📦 baileys `2.3.0`, `jest` raus aus der Laufzeit, Tests mit `node --test`.
+
+Alle Details: [CHANGELOG.md](CHANGELOG.md)
+
+## 📝 Frühere Release Notes `1.8.6`
 
 - Stack-Dependency auf `@neelegirly/baileys 2.2.22` angehoben
 - Damit wird `@neelegirly/libsignal 1.0.31` mit WhiskeySockets-TypeScript-Definitionen und ProtocolAddress-Typen genutzt
@@ -406,6 +347,6 @@ console.log(waApi.getUpdateStatus())
 [![GitHub](https://img.shields.io/badge/GitHub-neelegirly-pink?style=for-the-badge&logo=github)](https://github.com/neelegirly)
 [![npm](https://img.shields.io/npm/v/%40neelegirly%2Fwa-api?style=for-the-badge&color=ff69b4&logo=npm)](https://www.npmjs.com/package/@neelegirly/wa-api)
 
-**© 2026 – @neelegirly/wa-api**
+**© 2026 – @neelegirly/wa-api** · Made with 🎀 by Neelegirly
 
 </div>
