@@ -115,6 +115,22 @@ test("installiertes @neelegirly/baileys bietet alles, was wa-api benutzt", () =>
     assert.equal(typeof baileys.PHONENUMBER_MCC, "object", "baileys.PHONENUMBER_MCC");
 });
 
+test("Schema von baileys 2.4.0: Zustellstatus hat dieselben Zahlen, Sound-Sticker sind bekannt", () => {
+    const baileys = require("@neelegirly/baileys");
+    // dist/Utils/message-status.js vergleicht mit diesen Werten – sie dürfen sich mit dem neuen Schema nicht verschieben
+    const { Status } = baileys.proto.WebMessageInfo;
+    assert.deepEqual({ PENDING: Status.PENDING, SERVER_ACK: Status.SERVER_ACK, DELIVERY_ACK: Status.DELIVERY_ACK, READ: Status.READ, PLAYED: Status.PLAYED }, { PENDING: 1, SERVER_ACK: 2, DELIVERY_ACK: 3, READ: 4, PLAYED: 5 });
+    const { parseMessageStatusCodeToReadable } = require(path.join(ROOT, "dist", "Utils", "message-status.js"));
+    assert.deepEqual([0, 1, 2, 3, 4, 5].map(parseMessageStatusCodeToReadable), ["error", "pending", "server", "delivered", "read", "played"]);
+    // Sound-Sticker: Message.audioStickerMessage (134) mit StickerMessage.audioMessage (26) und der Helfer dazu
+    const encoded = baileys.proto.Message.encode({ audioStickerMessage: { message: { stickerMessage: { audioMessage: { seconds: 1 } } } } }).finish();
+    assert.equal(Buffer.from(encoded.subarray(0, 2)).toString("hex"), "b208", "audioStickerMessage = Feld 134");
+    const sticker = baileys.proto.Message.StickerMessage.encode({ audioMessage: { seconds: 1 } }).finish();
+    assert.equal(sticker[0], (26 << 3 | 2) & 0x7f | 0x80, "StickerMessage.audioMessage = Feld 26");
+    assert.equal(sticker[1], (26 << 3 | 2) >> 7);
+    assert.equal(typeof baileys.extractStickerAudio, "function", "baileys.extractStickerAudio");
+});
+
 test("Laufzeit-Abhängigkeiten: schlank, keine Testwerkzeuge, keine wirkungslosen overrides", () => {
     const deps = pkg.dependencies || {};
     for (const forbidden of ["jest", "@hapi/boom", "@adiwajshing/keyed-db", "mime"]) {
@@ -125,8 +141,10 @@ test("Laufzeit-Abhängigkeiten: schlank, keine Testwerkzeuge, keine wirkungslose
     // es mit libsignal haelt; beim Release auf die dann veroeffentlichte, mit baileys-contract.test.js gepruefte Version heben.
     const pinned = deps["@neelegirly/baileys"];
     assert.match(pinned, /^\d+\.\d+\.\d+$/, "Baileys exakt gepinnt (kein ^/~)");
-    const [major, minor, patch] = pinned.split(".").map(Number);
-    assert.ok(major > 2 || (major === 2 && (minor > 2 || (minor === 2 && patch >= 33))), `Baileys >= 2.2.33 (ist ${pinned})`);
+    const [major, minor] = pinned.split(".").map(Number);
+    // 1.9.4: mindestens 2.4.0 (neues WhatsApp-Schema, Sound-Sticker)
+    assert.ok(major > 2 || (major === 2 && minor >= 4), `Baileys >= 2.4.0 (ist ${pinned})`);
+    assert.equal(require("@neelegirly/baileys/package.json").version, pinned, "installiert ist genau die gepinnte Fassung");
     // Jedes require() in dist/ muss als Abhängigkeit deklariert (oder Node-eigen / optional) sein.
     const builtin = new Set(require("node:module").builtinModules);
     const optional = new Set(["better-sqlite3"]);

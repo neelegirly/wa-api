@@ -498,6 +498,75 @@ const printPanel = (title, rows = []) => {
     }
     console.log(`╰${"─".repeat(width + 2)}╯`);
 };
+// Upstream-Grundlage getrennt von den eigenen Versionsnummern (Neelegirly-Versionen sind unabhängig)
+const NEELEGIRLY_UPSTREAM_BASELINE = "WhiskeySockets Baileys 7.1.1 (Sicherheit 7.0.2) · libsignal 6.0.1";
+const resolveLibsignalVersion = () => {
+    // libsignal liegt bei baileys (ggf. verschachtelt) — von baileys aus auflösen
+    try {
+        const baileysDir = path.dirname(require.resolve("@neelegirly/baileys/package.json"));
+        const file = require.resolve("@neelegirly/libsignal/package.json", { paths: [baileysDir] });
+        return String(require(file).version || "").trim() || null;
+    }
+    catch (_error) {
+        const meta = readPackageMeta("@neelegirly/libsignal/package.json", null);
+        return meta && meta.version ? String(meta.version).trim() : null;
+    }
+};
+const bannerUsesColor = (stream = process.stdout) => {
+    if ("NO_COLOR" in process.env) {
+        return false;
+    }
+    if (process.env.FORCE_COLOR && process.env.FORCE_COLOR !== "0") {
+        return true;
+    }
+    return Boolean(stream && stream.isTTY);
+};
+const updateLabel = (info) => {
+    if (!info) {
+        return "nicht erreichbar";
+    }
+    return info.hasUpdate ? `Update ${info.latest} verfügbar` : "aktuell";
+};
+/**
+ * Start-Banner „NEELEGIRLY ULTRA“: nur echte Laufzeitwerte (installierte Versionen, WhatsApp-Web-Version,
+ * Registry-Stand), nie Zugangsdaten, Sitzungsschlüssel oder Kontodaten. Ohne Farbe bei NO_COLOR bzw. ohne TTY.
+ */
+const formatUltraBanner = (snapshot, { color = false, connection = null } = {}) => {
+    const pink = (t) => (color ? `\u001b[38;5;218m${t}\u001b[0m` : t);
+    const lav = (t) => (color ? `\u001b[38;5;183m${t}\u001b[0m` : t);
+    const line = lav("━".repeat(34));
+    const baileysMeta = resolveBaileysPackageMeta();
+    const waWeb = resolveWaWebBaseline();
+    const waApiUpdate = snapshot && snapshot.waApi;
+    const baileysUpdate = snapshot && snapshot.baileys;
+    const updates = [];
+    if (waApiUpdate && waApiUpdate.hasUpdate) {
+        updates.push(`wa-api ${waApiUpdate.latest}`);
+    }
+    if (baileysUpdate && baileysUpdate.hasUpdate) {
+        updates.push(`baileys ${baileysUpdate.latest}`);
+    }
+    const updateText = !snapshot || (!waApiUpdate && !baileysUpdate)
+        ? "Registry nicht erreichbar"
+        : updates.length
+            ? `🆕 verfügbar: ${updates.join(", ")}`
+            : `✅ ${updateLabel(waApiUpdate || baileysUpdate)}`;
+    return [
+        pink("🌸 NEELEGIRLY ULTRA DEVELOPMENT ♡"),
+        line,
+        `Baileys:      ${baileysMeta.version || "nicht gefunden"}`,
+        `Libsignal:    ${resolveLibsignalVersion() || "nicht gefunden"}`,
+        `WA-API:       ${CURRENT_WA_API_VERSION}`,
+        `Upstream:     ${NEELEGIRLY_UPSTREAM_BASELINE}`,
+        `WhatsApp Web: ${waWeb || "unbekannt"}`,
+        connection ? `Connection:   ${connection}` : null,
+        `Update:       ${updateText}`,
+        line,
+        "Developed and maintained by Neele",
+        "Powered by Onimai · https://onimai.eu"
+    ].filter(Boolean).join("\n");
+};
+exports.formatUltraBanner = formatUltraBanner;
 const applyQrBrandContext = (snapshot) => {
     var _a, _b;
     process.env.NEELEGIRLY_WRAPPER_PACKAGE = WA_API_PACKAGE_NAME;
@@ -621,14 +690,19 @@ const logUpdateSummaryOnce = async () => {
     if (!snapshot) {
         return;
     }
-    const waWebBaseline = resolveWaWebBaseline();
-    printPanel("🌸 Neelegirly Update Notify", [
-        summarizeUpdate(WA_API_PACKAGE_NAME, snapshot.waApi),
-        summarizeUpdate("@neelegirly/baileys", snapshot.baileys),
-        waWebBaseline
-            ? `🌐 WhatsApp-Web-Baseline ${waWebBaseline} · Baileys-kompatibel · QR/Pair self-healing`
-            : null
-    ]);
+    // NEELEGIRLY_BANNER=klassisch zeigt das alte Update-Panel
+    if (String(process.env.NEELEGIRLY_BANNER || "").trim().toLowerCase() === "klassisch") {
+        const waWebBaseline = resolveWaWebBaseline();
+        printPanel("🌸 Neelegirly Update Notify", [
+            summarizeUpdate(WA_API_PACKAGE_NAME, snapshot.waApi),
+            summarizeUpdate("@neelegirly/baileys", snapshot.baileys),
+            waWebBaseline
+                ? `🌐 WhatsApp-Web-Baseline ${waWebBaseline} · Baileys-kompatibel · QR/Pair self-healing`
+                : null
+        ]);
+        return;
+    }
+    console.log(formatUltraBanner(snapshot, { color: bannerUsesColor(process.stdout) }));
 };
 const normalizeStartOptions = (record, options = {}) => ({
     printQR: typeof options.printQR === "boolean" ? options.printQR : Boolean(record === null || record === void 0 ? void 0 : record.printQR),

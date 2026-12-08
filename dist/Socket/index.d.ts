@@ -35,3 +35,11 @@ export declare const onDisconnected: (listener: (sessionId: string) => any) => v
 export declare const onConnecting: (listener: (sessionId: string) => any) => void;
 export declare const onMessageUpdate: (listener: (sessionId: string, data: MessageUpdated) => any) => void;
 export declare const onPairingCode: (listener: (sessionId: string, code: string) => any) => void;
+/**
+ * Start-Banner „NEELEGIRLY ULTRA“ als Text: installierte Versionen (baileys, libsignal, wa-api), Upstream-Grundlage,
+ * WhatsApp-Web-Version und Registry-Stand. Enthält nie Zugangsdaten oder Kontodaten. `color` nur für TTY ohne NO_COLOR.
+ */
+export declare const formatUltraBanner: (snapshot: {
+    waApi?: { current?: string; latest?: string; hasUpdate?: boolean } | null;
+    baileys?: { current?: string; latest?: string; hasUpdate?: boolean } | null;
+} | null, options?: { color?: boolean; connection?: string | null }) => string;

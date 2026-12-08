@@ -1,5 +1,45 @@
 # Changelog
 
+## v1.10.0
+
+- Abhängigkeit `@neelegirly/baileys` auf `2.5.0` angehoben (veröffentlicht).
+
+- **baileys 2.5.0 (Sicherheits-Release):** geprüfte Server-Zertifikate im Handshake, keine Prozessabstürze durch
+  kaputte Stanzas oder abgebrochene Medien-Downloads, Medien nur von WhatsApp-Hosts mit MAC-Prüfung, keine
+  Link-Vorschau ins lokale Netz, Auth-Dateien bleiben im Ordner (Details im CHANGELOG von `@neelegirly/baileys`).
+  Die API von wa-api bleibt gleich; `downloadMediaMessage` wirft bei verfälschten oder gekürzten Medien jetzt einen
+  Fehler, statt kaputte Daten zu liefern. Dazu Schutz vor gefälschten Nachrichten über placeholderResend
+  (GHSA-qvv5-jq5g-4cgg, kritisch) und `@neelegirly/libsignal` 1.0.37. Enthält den nie einzeln veröffentlichten
+  Stand 1.9.4 (unten).
+- **Start-Banner „🌸 NEELEGIRLY ULTRA DEVELOPMENT ♡“:** ersetzt das Update-Panel beim ersten Start. Zeigt nur echte
+  Laufzeitwerte: installierte baileys-, libsignal- und wa-api-Version, Upstream-Grundlage, WhatsApp-Web-Version und
+  den Registry-Stand (bzw. „Registry nicht erreichbar“). Nie Zugangsdaten, Sitzungsschlüssel oder Kontodaten. Ohne
+  Farbe bei `NO_COLOR` oder ohne TTY (pm2-Logs), `FORCE_COLOR` erzwingt Farbe. `NEELEGIRLY_BANNER=klassisch` zeigt das
+  alte Panel. Neu exportiert: `formatUltraBanner` (3 Tests in `test/ultra-banner.test.js`).
+
+## v1.9.4 (nicht einzeln veröffentlicht, in 1.10.0 enthalten)
+
+- **baileys 2.4.0: neues WhatsApp-Web-Schema, Sound-Sticker.** Abhängigkeit `@neelegirly/baileys` `2.3.2` → `2.4.0`,
+  weiterhin **exakt** gepinnt. Damit legt npm in Onimai V5 und DarkBot keine zweite baileys-Fassung mehr unter
+  `@neelegirly/wa-api/node_modules` ab, sobald die Bots selbst 2.4.0 nutzen. baileys bringt das Schema
+  `2.3000.1056665813` mit einem Dekoder mit Tiefengrenze; im Lockfile ändert sich sonst nur deren
+  protobufjs-Bereich (`^7.6.6`, aufgelöst war schon `7.6.6`). `@neelegirly/libsignal` bleibt `1.0.35`.
+- **Sound-Sticker kommen bis zu den Bots:** wa-api filtert keine Nachrichtentypen. Ein Sound-Sticker
+  (`audioStickerMessage` → `stickerMessage` mit `audioMessage`) kommt vollständig und unverändert in
+  `onMessageReceived` an, Nachrichten mit unbekannten künftigen Feldern ebenso. Den Ton liest man mit
+  `extractStickerAudio` aus `@neelegirly/baileys`; wa-api reicht keine baileys-Helfer durch und tut das auch hier nicht.
+- **Vertrag geprüft:** Alles, was wa-api aus baileys nutzt (`makeWASocket`, `makeCacheableSignalKeyStore`,
+  `useMultiFileAuthState`, `fetchLatestBaileysVersion`, `patchMessageForMdIfRequired`, `downloadMediaMessage`,
+  `Browsers`, `DisconnectReason`, `PHONENUMBER_MCC`, `proto.WebMessageInfo.Status`), gibt es in 2.4.0 unverändert;
+  die Zustellstatus-Zahlen (PENDING 1 … PLAYED 5) sind gleich. Die in 2.4.0 verschobenen Proto-Pfade
+  (`HistorySyncType`, `PollType`, `BotFeedbackMessage`, `CarouselCardType`) nutzt wa-api nicht. Der Zwei-Quellen-Fix
+  aus 1.9.2/1.9.3 bleibt unverändert.
+
+PATCH: kein Code in `dist/` geändert, Exporte gleich wie 1.9.3. Neu: `test/sound-sticker.test.js` (Sound-Sticker
+und unbekannte Felder über die Attrappe, dazu eine mit dem echten 2.4.0-Schema kodierte Nachricht).
+`test/exports.test.js`: Pin mindestens 2.4.0 und genau so installiert, Status-Zahlen und Sound-Sticker-Felder (134/26)
+gegen die echte baileys.
+
 ## v1.9.3
 
 - **baileys 2.3.2: Versionswächter in baileys selbst, mitgelieferte Version 2.3000.1056633114.** Abhängigkeit
