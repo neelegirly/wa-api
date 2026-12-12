@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.10.1
+
+- Abhängigkeit `@neelegirly/baileys` auf `2.5.1` angehoben (veröffentlicht).
+
+- **baileys 2.5.1:** Nachrichten bleiben beim Empfänger nicht mehr auf „Warte auf diese Nachricht“ hängen. WhatsApp
+  lehnt seit Anfang Dezember 2026 die Schlüsselabfrage beim Nachsenden ab, wenn sie eine Telefonnummer-Adresse enthält;
+  baileys fragt dann nur noch die LID ab. Die API von wa-api bleibt gleich.
+
 ## v1.10.0
 
 - Abhängigkeit `@neelegirly/baileys` auf `2.5.0` angehoben (veröffentlicht).
