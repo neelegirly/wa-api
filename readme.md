@@ -11,7 +11,7 @@ QR · Pairing-Code · Pause/Resume · PM2-freundliche Neustarts · Selbstheilung
 [![Downloads](https://img.shields.io/npm/dm/%40neelegirly%2Fwa-api?style=for-the-badge&label=Downloads&color=c9a7ff)](https://www.npmjs.com/package/@neelegirly/wa-api)
 [![Node](https://img.shields.io/badge/Node-22%20%C2%B7%2024%20(CI)-ffb7d5?style=for-the-badge&logo=node.js&logoColor=white)](#-kompatibilität)
 [![Lizenz](https://img.shields.io/npm/l/%40neelegirly%2Fwa-api?style=for-the-badge&label=Lizenz&color=b39ddb)](LICENSE)
-[![Release](https://img.shields.io/github/actions/workflow/status/neelegirly/wa-api/release.yml?style=for-the-badge&label=Release&logo=githubactions&logoColor=white&color=ff8fc7)](https://github.com/neelegirly/wa-api/actions/workflows/release.yml)
+[![Release](https://img.shields.io/github/actions/workflow/status/neelegirly/wa-api/npm-veroeffentlichen.yml?style=for-the-badge&label=Release&logo=githubactions&logoColor=white&color=ff8fc7)](https://github.com/neelegirly/wa-api/actions/workflows/npm-veroeffentlichen.yml)
 
 [![baileys](https://img.shields.io/npm/v/%40neelegirly%2Fbaileys?style=flat-square&label=%40neelegirly%2Fbaileys&color=ffb7d5)](https://www.npmjs.com/package/@neelegirly/baileys)
 [![libsignal](https://img.shields.io/npm/v/%40neelegirly%2Flibsignal?style=flat-square&label=%40neelegirly%2Flibsignal&color=c9a7ff)](https://www.npmjs.com/package/@neelegirly/libsignal)
@@ -344,7 +344,7 @@ global.__neelegirlyWa = {
 ### Node.js
 
 `package.json` von wa-api enthält **kein** `engines`-Feld; `@neelegirly/baileys` 2.5.0 erklärt `node >= 16.0.0`. Belegt
-getestet ist: Die Release-Pipeline ([`.github/workflows/release.yml`](.github/workflows/release.yml)) installiert frisch
+getestet ist: Die Release-Pipeline ([`.github/workflows/npm-veroeffentlichen.yml`](.github/workflows/npm-veroeffentlichen.yml)) installiert frisch
 und führt `npm test` mit **Node 22 und Node 24** aus, bevor veröffentlicht wird.
 
 ### Paketversionen
